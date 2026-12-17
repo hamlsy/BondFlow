@@ -256,6 +256,8 @@ bondflow/
 | INV-12 | 하트비트 정지 시 멈춤 의심 경고, 실제 락 대기(blocking_session 존재)와 구분 | 필수 테스트 8 | 4 |
 | INV-13 | 청크 커밋 중 프로세스 강제 종료 후 재시작 시 커밋된 청크 재반영 0, 대사 통과 | 필수 테스트 10 | 6 |
 | INV-14 | 이표일·만기일 반영이 골든 값과 일치하고 INV-01, INV-02 유지 | 필수 테스트 9 | 3 |
+| INV-15 | 체결 마감 D 미완료 시 결제 마감 D 시작 거부. 결제 D가 NOT_STARTED가 아니면 체결 D 롤백 거부 | H2 | 2 |
+| INV-16 | 같은 기준의 뒤 날이 NOT_STARTED가 아니면 롤백 409(LATER_DAY_CLOSED), 상태 변화 없음 | H3 | 2 |
 
 대사 SQL(tests/sql)은 INV-01, INV-02, INV-03을 SQL로 표현한 것이다. 결과가 0행이면 통과로 본다.
 
@@ -274,6 +276,89 @@ bondflow/
 | Q7 | 마감 후 취소 | **금지** (권장안 "다음 업무일 REVERSAL" 대신 선택). 마감 후 정정은 백로그 O4 |
 | Q8 | 다음 업무일 마감 조건 | 직전 영업일 COMPLETED 필수 |
 
+## H. 2차 결정 (2026-12-17)
+
+명세 공백 12개에 대해 추가로 질문하고 받은 답이다. 앞 절과 다르면 **이 절이 우선한다.**
+
+### H1. 체결 마감과 결제 마감 분리 (사용자 결정, 명세 변경)
+
+- 마감은 **기준(basis)별로 따로 실행**한다. 하나의 Spring Batch Job을 `basis=EXECUTION|SETTLEMENT` 파라미터로 돌린다. 프론트엔드 명세의 "기준(체결일/결제일) 선택 후 시작"과 같은 모양이다.
+- 명세 변경: 정본 명세 2주차는 "한 Job 안의 체결·결제 기준 반영 Step"이었다. 이것을 "기준별 마감 실행"으로 바꾼다.
+- 상태 분리: BUSINESS_DAY의 `close_status`를 `execution_close_status`와 `settlement_close_status`로 나눈다(값: NOT_STARTED, RUNNING, PARTIAL, COMPLETED, FAILED). CLOSE_EXECUTION에는 `basis` 컬럼을 추가한다.
+- 기준별 Step 구성:
+
+  | 기준 | Step 순서 |
+  | --- | --- |
+  | EXECUTION | PRECHECK → POST_TRADES(체결일 = D) → POST_REDEMPTION(만기일 = D) → SNAPSHOT |
+  | SETTLEMENT | PRECHECK → POST_TRADES(결제일 = D) → POST_CASHFLOWS(이표 + 만기 상환) → SNAPSHOT |
+
+- 이표는 결제 마감에서만, 만기 상환은 각 기준 마감이 자기 기준 잔고를 0으로 만든다(사용자 결정).
+- Q8(전일 COMPLETED 필수)은 기준별로 적용한다. 체결 D+1은 체결 D가, 결제 D+1은 결제 D가 COMPLETED여야 한다.
+- 결제 마감의 PRECHECK: 그 거래의 체결 반영(ACTIVE)이 없으면 해당 포트폴리오를 보류한다(규칙 `EXECUTION_NOT_POSTED`). 결제 기준 가용수량 규칙(O3)은 백로그 그대로 둔다.
+- 상태 해시와 INV-01~03 대사는 기준별로 계산한다.
+
+### H2. 같은 날 체결 마감과 결제 마감의 순서 [확정 2026-12-17]
+
+조사 결과 (공개 자료 기준):
+- 국채전문유통시장(장내)은 KTS에서 체결하고, 결제는 익일결제(T+1)다. 결제일에 거래소가 체결 내역을 참가자별로 집중차감하고, 증권은 예탁결제원 계좌대체, 대금은 BOK-Wire로 결제한다.
+- 장외 채권은 체결 뒤 예탁결제원 매매확인시스템에서 결제자료로 확정한 다음, 증권과 대금을 동시결제(DVP)한다. 일반 채권시장의 장외 거래는 당일결제(T+0)가 기본이다.
+- 두 경로 모두 **체결 → 결제자료 확정(청산·매매확인) → 결제일 결제** 순서다. 결제는 확정된 체결 내역을 입력으로 쓴다.
+- 회계 쪽에서 체결일 기준과 결제일 기준은 회사가 고르는 정책이다(IFRS 9, US GAAP). 처리 순서를 정해 주지는 않는다.
+
+결정: **결제 마감 D는 체결 마감 D가 COMPLETED일 때만 시작한다.** 롤백은 그 반대 순서로 한다(결제 D 롤백 → 체결 D 롤백).
+- 이유: D일에 결제되는 T+0 거래는 D일에 체결된다. 체결 마감 D가 먼저 끝나야 결제 마감 D의 입력(체결 확정 내역)이 완전해진다. T+1 거래는 체결 D−1이 이미 끝나 있으므로 이 규칙에 자동으로 맞는다.
+- 한계: 증권사 내부 백오피스 배치의 순서를 규정한 공개 문서는 찾지 못했다. 위 결론은 시장 인프라의 처리 흐름(체결 → 확정 → 결제)에서 끌어낸 추론이다. 문서와 면접에서도 그렇게 말한다.
+- 다루지 않는 것: 장내 국채의 지준일 전일 T+2 예외는 핵심판에서 모델링하지 않는다.
+
+### H3. 롤백 단위 (사용자 결정)
+
+- 롤백 단위는 **(업무일, 기준)** 하나다. 그날 그 기준의 모든 포트폴리오가 함께 롤백된다. 거래별, 포트폴리오별 롤백은 없다.
+- [확정 2026-12-17] 같은 기준으로 그 뒤 날의 마감이 NOT_STARTED가 아니면(진행·보류·완료·실패) **409로 거부**한다(사유 코드 `LATER_DAY_CLOSED`). 그 뒤 날의 잔고가 이 날의 잔고 위에 쌓여 있기 때문이다. 연쇄 롤백은 없다. 여러 날을 되돌리려면 최근 날부터 하루씩 롤백한다.
+- H2의 순서 규칙에 따라, 체결 D 롤백은 결제 D가 NOT_STARTED일 때만 할 수 있다.
+
+### H4. 거래 입력
+
+- 결제 주기: TRADE_INTAKE에 `settlement_cycle`(T0, T1)을 입력으로 받는다. 결제일은 서버가 영업일 기준으로 계산한다.
+- 가격 입력: 단가(clean_price) 입력만 받는다. `yield_rate` 컬럼은 핵심판 DDL에서 뺀다. 수익률 → 단가 환산은 백로그다.
+- 취소 규칙(B7)의 "close_status"는 "execution_close_status"로 읽는다. 결제 마감 전이라도 체결 마감이 끝났으면 취소할 수 없다.
+
+### H5. O1 정정 예외 (사용자 결정)
+
+- 체결 마감에서 HELD된 포트폴리오에 한해, 그날 거래의 **취소와 재입력(새 trade_ref)**을 허용한다. intake_status가 CLOSED여도 허용한다.
+- 감사에 사유가 필수다(action CANCEL / CREATE, reason). 마감된(COMPLETED) 포트폴리오의 거래는 여전히 취소할 수 없다.
+- 정정 뒤 `scope=PARTIAL`로 그 포트폴리오만 다시 마감한다.
+
+### H6. 장부와 잔고
+
+- 장부금액(book_amount)은 단가환산금액만 쓴다. 매수 시 지급한 경과이자는 넣지 않는다.
+  - 매매손익 = 매도 단가환산금액 − 장부 감소분
+  - 이자 쪽 손익은 보유기간 이자와 이표로 따로 보인다.
+- 현금 잔고는 추적하지 않는다. 결제금액, 이표, 원금은 반영 행에만 기록한다. 현금 부족 검사도 하지 않는다.
+- 시작 잔고는 0이다. 모든 잔고는 거래로 생긴다. 합성 데이터는 첫 업무일에 초기 매수 거래를 넣는다.
+
+### H7. 장애 후 재시작 (사용자 결정)
+
+- 앱이 기동할 때 STARTED·STOPPING 상태로 남은 JobExecution과 StepExecution(고아 실행)을 찾는다. 이들을 FAILED로 표시하고 종료 시각을 채운다. 같은 CLOSE_EXECUTION과 CLOSE_STEP도 FAILED로 바꾸고, 감사에 `ORPHAN_MARKED_FAILED`를 남긴다.
+- 재시작은 OPERATOR가 restart API로 수동으로 한다. 자동 재시작은 하지 않는다(마감은 항상 수동 시작).
+- 런북(docs/runbook)의 "서버 다운" 절차가 이 동작을 기준으로 쓰인다.
+
+### H8. 영업일 캘린더 (사용자 결정)
+
+- 실제 한국 공휴일을 쓴다. 관공서의 공휴일에 관한 규정 기준이며 대체공휴일을 포함한다. 연도별 정적 CSV(`db/seed/holidays/YYYY.csv`)를 저장소에 두고 시드로 BUSINESS_DAY에 적재한다.
+- 시장 연말 휴장일(12/31)은 넣지 않는다. 외부 API는 쓰지 않는다.
+- CSV에는 출처와 확인 날짜를 주석으로 남긴다. 범위는 합성 데이터 기간과 채권 만기를 덮는 연도까지다.
+- 이자지급일·만기일이 비영업일이면 지급만 **다음 영업일**로 미룬다. 이자기간과 이표 금액 계산은 원래(미조정) 날짜 기준이다. BOND_COUPON_SCHEDULE은 period_start·period_end를 미조정 날짜로 두고, payment_date만 조정된 날짜로 둔다.
+
+### H9. 합성 데이터 프리셋
+
+| 항목 | 값 |
+| --- | --- |
+| 건수의 뜻 | 거래(TRADE_INTAKE) 수. 10만, 100만 |
+| 규모 | 포트폴리오 100, 채권 2,000, 업무일 20 |
+| 편중 | 채권과 포트폴리오에 Zipf(s=1.1). 업무일 1개에 거래 30% 집중(R1 "거래가 몰린 날") |
+| 재현성 | seed=42 기본. 실행마다 seed, 건수, 분포 파라미터를 측정 기록에 남긴다 |
+| 결제 주기 비율 | 별도 결정 전까지 T0 50%, T1 50% (설정값) |
+
 ## G. 데이터 사전 초안 변경 목록
 
 이 문서의 결정으로 데이터 사전 초안에서 바뀌는 곳이다. 스키마(1주차 Flyway) 작성 전에 초안 문서에도 반영한다.
@@ -288,3 +373,9 @@ bondflow/
 | TRADE_POSTING | posting_status(ACTIVE, ROLLED_BACK), rolled_back_by 추가. UK → ACTIVE 행 조건부 유니크 인덱스. 핵심판은 posting_kind=NORMAL만 생성 | A2, B7 |
 | CASHFLOW_POSTING | basis, quantity_delta, book_amount_delta, realized_pnl, posting_status, rolled_back_by 추가. 유니크 키에 basis 포함, ACTIVE 행 조건부 | A2, B5 |
 | POSITION | avg_acquired_date 추가 | B4 |
+| BUSINESS_DAY | close_status → execution_close_status, settlement_close_status 분리 | H1 |
+| CLOSE_EXECUTION | basis 컬럼 추가 | H1 |
+| CLOSE_STEP | step_name에 POST_REDEMPTION 추가 | H1 |
+| PRECHECK_ERROR | rule_name에 EXECUTION_NOT_POSTED 추가 | H1 |
+| TRADE_INTAKE | settlement_cycle(T0, T1) 추가, yield_rate 제거 | H4 |
+| BOND_COUPON_SCHEDULE | period_start/end는 미조정, payment_date만 다음 영업일 조정 | H8 |
