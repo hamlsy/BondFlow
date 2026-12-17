@@ -405,6 +405,7 @@ bondflow/
 | TRADE_POSTING | posting_status(ACTIVE, ROLLED_BACK), rolled_back_by 추가. UK → ACTIVE 행 조건부 유니크 인덱스. 핵심판은 posting_kind=NORMAL만 생성 | A2, B7 |
 | CASHFLOW_POSTING | basis, quantity_delta, book_amount_delta, realized_pnl, posting_status, rolled_back_by 추가. 유니크 키에 basis 포함, ACTIVE 행 조건부 | A2, B5 |
 | POSITION | avg_acquired_date 추가 | B4 |
+| POSITION_DAY_SNAPSHOT | avg_acquired_date 추가 (롤백 시 POSITION 복원과 상태 해시에 필요) | A2, B11 |
 | BUSINESS_DAY | close_status → execution_close_status, settlement_close_status 분리 | H1 |
 | CLOSE_EXECUTION | basis 컬럼 추가 | H1 |
 | CLOSE_STEP | step_name에 POST_REDEMPTION 추가 | H1 |
