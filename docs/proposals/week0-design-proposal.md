@@ -1,0 +1,290 @@
+# 0주차 설계 제안: 구현 전 결정 사항
+
+- 상태: **결정 확정 (2026-12-17)**. Q1~Q8은 사용자 답으로 확정했다. 이 문서의 결정은 Notion 명세 "확정 결정 (2026-12-17)" 절과 같고, 데이터 사전 초안과 다르면 이 문서가 우선한다. DDL과 OpenAPI는 각 주차에 따로 승인받는다.
+- 근거 문서: Notion "BondFlow | Claude 개발용 명세"(6주 핵심판 절 우선), "Claude 개발 환경·에이전트 운영 명세", Claude Doc "BondFlow 데이터 사전 초안"
+- 이 문서는 명세의 "Claude 개발 착수 프롬프트"가 요구하는 4가지 제안((1) 데이터 사전과 enum, (2) Oracle 저장량과 이미지, (3) Gradle 구조, (4) 불변식 테스트)과, 분석에서 찾은 명세 충돌·공백의 결정안을 담는다.
+- 표시: **[결정]** 합리적 기본값으로 정한 것. **[확정 Qn]** 사용자 답으로 정한 것.
+
+---
+
+## A. 명세 충돌의 결정
+
+### A1. 에이전트와 도구 범위 [결정]
+
+충돌: 핵심판은 "에이전트 3개(테스트, 리뷰, 문서)", 환경 명세는 에이전트 10개·플러그인 7개·디자인 스킬·playwright MCP를 설치 확인 항목으로 요구한다.
+
+결정: 부모 명세의 "하위 페이지와 다르면 핵심판 절을 따른다"에 따라 핵심판 기간의 설치 확인 항목을 줄인다.
+
+| 구분 | 핵심판에서 사용 | 핵심판 이후 |
+| --- | --- | --- |
+| MCP | notion, oracle-sqlcl(읽기 전용 계정) | playwright |
+| 에이전트 | test-qa, reviewer, docs-writer | spec-guard, backend-dev, sql-tuner, data-chaos, frontend-dev, frontend-qa |
+| 플러그인 | 필수 없음 (code-review는 Claude Code 내장 `/code-review` 사용) | frontend-design 등 |
+| 디자인 스킬 | 없음 | impeccable, web-design-guidelines |
+
+설치 확인 항목(핵심판): `claude mcp list`에서 notion, oracle-sqlcl Connected / oracle-sqlcl로 `SELECT banner_full FROM v$version` 성공 / `.claude/agents`에 3개 존재.
+
+### A2. 롤백과 "삭제 금지" 원칙 [확정 Q1]
+
+충돌: 반영 내역은 지우지 않는다(REVERSAL 처리)는 원칙과, 롤백 후 재마감 시 UK `(trade_id, basis, posting_kind)` 위반이 부딪친다.
+
+결정: **반영 행에 상태를 두고, 유효 행에만 유일성을 건다.**
+
+- TRADE_POSTING, CASHFLOW_POSTING에 `posting_status VARCHAR2(12)`(ACTIVE, ROLLED_BACK)와 `rolled_back_by`(롤백한 close_execution_id) 추가.
+- UK 대신 함수 기반 유니크 인덱스:
+  `CREATE UNIQUE INDEX ux_trade_posting_active ON trade_posting (CASE WHEN posting_status='ACTIVE' THEN trade_id END, CASE WHEN posting_status='ACTIVE' THEN basis END, CASE WHEN posting_status='ACTIVE' THEN posting_kind END);`
+- 롤백 = 해당 마감 실행의 반영 행을 ROLLED_BACK으로 바꾸고, POSITION·BOND_HOLDING_SUMMARY를 전날 스냅샷 기준으로 복원하고, 그날 스냅샷 행을 지운다(스냅샷은 파생 데이터이므로 삭제 허용, CHANGE_AUDIT에 기록).
+- 효과: 원본·반영 이력은 남고, 같은 거래가 유효 상태로 두 번 반영되는 것은 DB가 막는다. 면접에서 "Oracle 함수 기반 인덱스로 조건부 유니크를 구현했다"고 설명할 수 있다.
+
+검토한 대안: (B) 반영 행 물리 삭제 + 감사 — 삭제 금지 원칙에 예외가 생겨 제외. (C) 롤백을 REVERSAL 반영으로만 처리 — UK에 회차 컬럼이 필요하고 행이 계속 늘어나 제외.
+
+롤백한 날은 close_status를 NOT_STARTED로 되돌린다. 그 날의 입력 마감 플래그(intake_status)는 CLOSED로 그대로 둔다. 정정이 필요하면 OPERATOR가 플래그를 다시 연다(감사 기록).
+
+### A3. API 명세 부재 [결정]
+
+충돌: "API+OpenAPI를 먼저 완성"이지만 API는 핵심판 밖인 프론트엔드 명세에 후보로만 있다.
+
+결정: 핵심판에 필요한 최소 API만 `api/openapi.yaml`로 확정한다. 1주차에 거래 API, 2주차에 마감 API를 쓰고, 각각 승인 후 고정한다. 핵심판 API는 다음과 같다.
+
+| 메서드 | 경로 | 용도 | 주차 |
+| --- | --- | --- | --- |
+| POST | /api/trades | 거래 등록 (trade_ref 중복 시 409) | 1 |
+| GET | /api/trades | 조회 (업무일, 포트폴리오, 채권, 상태) | 1 |
+| POST | /api/trades/{tradeId}/cancel | 취소 (상태 변경 + 감사) | 1 |
+| POST | /api/business-days/{date}/intake:close, :open | 입력 마감 플래그 (ADR-002) | 1 |
+| POST | /api/close-runs | 마감 시작 (bizDate, scope FULL/PARTIAL, PARTIAL이면 portfolioIds) | 2 |
+| GET | /api/close-runs/{id}, /steps, /precheck-errors | 상태, 단계, 하트비트, 사전점검 오류 | 2 |
+| POST | /api/close-runs/{id}/restart | 실패한 Step부터 재시작 | 2 |
+| POST | /api/close-runs/{id}/rollback | 롤백 (사유 필수) | 2 |
+| GET | /api/positions, /api/snapshots?date= | 잔고, 스냅샷 | 2 |
+| GET | /api/reconciliation?bizDate= | 대사 결과 | 2 |
+
+핵심판은 인증이 없다(Spring Security는 6단계). 입력자·실행자(`created_by`, `requested_by`, `actor`)는 설정 파일의 고정 계정 이름(OPERATOR)으로 채운다. 로컬 전용이며 공개 배포하지 않는다.
+
+### A4. 마감 구현 방식과 baseline [결정]
+
+충돌: ADR-001은 Spring Batch 청크 처리(Cursor reader, Batch writer)를 기본으로 하는데, 측정 프로토콜은 baseline을 "흔한 실무 구현(건별 MyBatis 루프, selectList 후 일괄 커밋)"으로 둔다.
+
+결정: 마감 Job은 Spring Batch로 하나만 만들고, 반영 Step의 구현을 설정으로 바꿀 수 있게 한다.
+
+- `close.posting.mode=NAIVE`: Tasklet Step. selectList로 전부 읽고 건별 UPDATE, Step 끝에서 한 번 커밋 (H3·S06·S07 baseline)
+- `close.posting.mode=CHUNK`: MyBatisCursorItemReader + MyBatisBatchItemWriter, 청크 커밋 (개선안)
+- `close.lock-order=INPUT|BOND_ID`: BOND_HOLDING_SUMMARY 갱신 순서 (H2·P03 실험)
+- `close.grid-size=1|2|4`: 포트폴리오 파티셔닝 병렬도 (기본 1)
+
+2주차 정합성 테스트는 두 모드 모두에서 같은 상태 해시가 나와야 통과로 본다. baseline 선택 근거는 ADR-004로 남긴다.
+
+---
+
+## B. 명세 공백의 결정
+
+### B1. 금액, 수량, 반올림 [결정]
+
+- 데이터 사전은 금액이 NUMBER(18,2), 프론트엔드 명세는 "금액은 원 단위 정수"다. **금액은 NUMBER(18,0) 원 단위로 저장하고, 원 미만은 절사(RoundingMode.DOWN)한다.** 저장값이 모두 정수이므로 "포지션 = 시작 잔고 + 반영 순변동" 대사가 오차 없이 성립한다.
+- 중간 계산은 BigDecimal(MathContext 정밀도 34)로 하고, 저장 직전에 한 번만 절사한다.
+- 수량은 액면금액(원) NUMBER(20,0). 단가는 face_unit(10,000) 기준 NUMBER(12,3)로, 초안 그대로 둔다.
+- 단가 → 금액: `단가환산금액 = floor(quantity × clean_price / face_unit)`. 결제금액 = 단가환산금액 + 경과이자.
+
+### B2. 원가법 [확정 Q2]
+
+결정: **이동평균법.** 매수는 장부금액에 그대로 더한다. 매도 시 장부금액 감소분 = `floor(book_amount × 매도수량 / 보유수량)`이고, 전량 매도면 장부금액 전액이다. 매매손익 = 단가환산금액 − 장부금액 감소분.
+
+FIFO는 매수 로트 테이블이 추가로 필요해 제외했다.
+
+### B3. 일수 계산 관행 [확정 Q3]
+
+결정: 핵심판은 **ACT_ACT_ICMA 한 가지만 구현**한다. `day_count_convention` 컬럼은 남기되 CHECK 제약으로 `ACT_ACT_ICMA`만 허용한다. ACT_365F 등은 백로그다.
+
+- 경과이자 = floor(액면 × (표면금리 / 연 지급횟수) × (이자기간 시작일~결제일 실제 일수) / (이자기간 실제 일수))
+- 이표 금액은 기간마다 일정하다: floor(액면 × 표면금리 / 연 지급횟수)
+- 할인채는 경과이자가 0이다.
+- docs/conventions/day-count.md에 산식과 예시를 고정하고, 공개 산식임을 출처와 함께 적는다.
+
+### B4. 보유기간 이자 정의 [확정 Q4]
+
+명세는 이 값을 핵심판 3주차 범위에 넣었지만 정의가 없다.
+
+결정: 매도 시 `holding_interest = floor(매도수량 × 표면금리 × 보유일수 / 365)`. 보유일수 = (매도 결제일 − max(직전 이자지급일, 보유분 가중평균 취득 결제일)). POSITION에 `avg_acquired_date`를 두고 이동평균과 같은 방식으로 갱신한다. 원천징수(백로그 1순위)가 이 값을 그대로 쓴다.
+
+### B5. 할인채 만기 상환 [결정]
+
+- 할인채(ZERO)도 BOND_COUPON_SCHEDULE에 행 1개(coupon_seq=1, coupon_rate=0, 발행일~만기일, is_final=Y)를 둔다. CASHFLOW_POSTING의 FK가 항상 성립한다.
+- REDEMPTION은 잔고를 0으로 만들어야 하므로, CASHFLOW_POSTING에 `basis`, `quantity_delta`, `book_amount_delta`, `realized_pnl`, `posting_status`를 추가한다.
+- UK는 `(portfolio_id, bond_id, coupon_seq, event_type, basis)`이고, A2의 유효 행 조건부 유니크로 바꾼다.
+- COUPON은 SETTLEMENT 기준으로만 계산한다. REDEMPTION은 두 기준 모두에 반영하고, BOND_HOLDING_SUMMARY도 함께 줄인다.
+- 불변식 "포지션 = 시작 잔고 + 순변동"의 순변동에 CASHFLOW_POSTING 수량 변동을 포함한다.
+
+### B6. 이표 기준 수량 [결정]
+
+- 기준 수량 = **지급일 직전 영업일 마감 스냅샷의 SETTLEMENT 기준 수량.** 이표는 지급일 마감의 POST_CASHFLOWS Step에서 반영한다.
+- 이것은 BondFlow의 프로젝트 규칙이며, 시장 관행을 주장하지 않는다. 규칙 문서에 그렇게 적는다.
+- 이표 금액 = `floor(기준수량 × 기간 금리 / 연 지급횟수)` (ACT_ACT_ICMA).
+
+### B7. 체결·결제 기준 반영 시점과 취소 [결정 + 확정 Q7]
+
+- EXECUTION 기준은 trade_date 업무일의 마감에서, SETTLEMENT 기준은 settlement_date 업무일의 마감에서 반영한다. T+0이면 같은 마감에서 둘 다 반영한다.
+- **마감 후 취소는 금지한다 (Q7).** 취소는 trade_date 업무일이 `intake_status=OPEN`이고 `close_status=NOT_STARTED`일 때만 받는다. 아니면 409로 거부한다(사유 코드 `ALREADY_CLOSED` 또는 `INTAKE_CLOSED`). 마감이 진행 중일 때 취소가 끼어드는 경합(H1)도 같은 규칙으로 막힌다.
+- 따라서 핵심판에서 취소된 거래에는 반영 행이 존재하지 않는다. 취소 거래는 사전점검과 반영 대상에서 빠진다.
+- T+1 거래도 trade_date 마감이 끝나면 결제일 전이라도 취소할 수 없다.
+- 롤백으로 close_status가 NOT_STARTED로 돌아간 날은, OPERATOR가 입력 마감 플래그를 다시 열면 취소할 수 있다.
+- 마감 후 정정은 백로그의 원장정정(O4, LEDGER_CORRECTION)이 맡는다. `posting_kind`의 REVERSAL 값은 그때 쓰려고 남겨두고, 핵심판에서는 NORMAL만 만든다.
+- 필수 테스트 "기마감 후 취소 정책"은 거부 동작(409, 반영·잔고 변화 없음, 감사에 거부 기록 없음)으로 검증한다.
+
+### B8. 결정적 정렬과 사전점검 [결정]
+
+- 반영 순서는 `(portfolio_id, bond_id, trade_date, trade_ref)`로 한다. trade_id(채번 순서)는 쓰지 않는다. 입력 순서를 섞어도 결과가 같아야 한다는 테스트를 통과하기 위해서다.
+- 사전점검 규칙은 초안의 4개다. SETTLEMENT_BEFORE_TRADE, PRICE_OUT_OF_RANGE(0 < 단가 ≤ face_unit × 2, 범위는 설정값), SELL_EXCEEDS_POSITION(위 정렬 순서대로 진행할 때 체결 기준 잔고가 음수가 되는 시점이 있으면), BOND_MATURED(trade_date ≥ 만기일).
+- 오류가 하나라도 있는 포트폴리오는 HELD로 두고, 그 포트폴리오의 모든 반영을 건너뛴다.
+
+### B9. 마감 순서와 동시 실행 [결정 + 확정 Q8]
+
+- D일 마감은 직전 영업일이 COMPLETED일 때만 시작할 수 있다 (Q8). 첫 업무일은 예외다. 보류된 포트폴리오가 있으면 D일은 PARTIAL로 남고, 부분 재마감으로 COMPLETED가 되기 전까지 D+1 마감을 막는다.
+- 같은 업무일 동시 실행 방지: 기본은 마감 시작 시 BUSINESS_DAY 행에 `SELECT ... FOR UPDATE NOWAIT`를 걸고 close_status를 RUNNING으로 바꾸는 것이다. 여기에 Spring Batch JobInstance 파라미터(bizDate, scope, attempt)를 더한다. 다른 방식은 S11에서 비교한다.
+- BUSINESS_DAY.close_status에 `FAILED`를 추가한다. CLOSE_EXECUTION 상태와 맞추기 위해서다.
+- 재시작과 재실행을 구분한다. 재시작은 같은 JobExecution을 이어서 실패한 Step부터 다시 돌리고, close_execution_id는 그대로다. 재실행은 롤백 후 새 마감 실행이다.
+
+### B10. 거래 입력 규칙 (ADR-002) [결정]
+
+- trade_date는 intake_status=OPEN인 영업일이어야 한다. 아니면 거부한다(409, 사유 코드 INTAKE_CLOSED / NOT_BUSINESS_DAY).
+- settlement_date는 서버가 T+0/T+1(영업일 기준)로 계산한다. 입력값과 다르면 거부한다.
+- 마감 시작은 해당일 intake_status가 CLOSED일 때만 허용한다. H1 재현용 baseline은 설정 `close.require-intake-closed=false`로 끈다.
+
+### B11. 상태 해시 [결정]
+
+- 정의: POSITION(또는 지정 업무일 스냅샷)의 행을 `(portfolio_id, bond_id, basis)` 순으로 읽어, `portfolio_id|bond_id|basis|quantity|book_amount|avg_acquired_date` 고정 형식 문자열을 SHA-256에 순서대로 넣는다. version과 updated_at은 제외한다.
+- 계산은 Java에서 커서로 스트리밍한다. Oracle LISTAGG는 100만 행에서 길이 제한에 걸리므로 쓰지 않는다.
+- 포트폴리오별 해시는 같은 방식으로 포트폴리오마다 만든다(CLOSE_PORTFOLIO_RESULT.state_hash).
+
+### B12. 하트비트와 멈춤 의심 [결정]
+
+- 하트비트는 ChunkListener/StepExecutionListener에서 별도 `TransactionTemplate(PROPAGATION_REQUIRES_NEW)`로 CLOSE_STEP을 갱신한다. 같은 빈 안에서의 @Transactional 자기 호출은 쓰지 않는다(P02 함정).
+- 커넥션 풀 크기는 grid-size × 2 + 2 이상으로 둔다. 하트비트용 커넥션 몫이다.
+- 멈춤 의심: last_heartbeat_at이 설정값(기본 30초)보다 오래되면 경고한다. 그때 해당 세션의 V$SESSION을 조회해, blocking_session이 있으면 "락 대기", 없으면 "멈춤 의심"으로 구분한다. 세션 식별은 `DBMS_APPLICATION_INFO.SET_MODULE('bondflow', 'close:{id}:{step}')`으로 한다.
+- 로컬 전용 권한: 앱 계정에 V_$SESSION, V_$LOCK SELECT를 부여한다. 분석용 읽기 전용 계정 bond_ro는 별도로 둔다.
+
+### B13. ID 발급 [결정]
+
+- 테이블별 명명 SEQUENCE를 쓴다(기본 CACHE 20). S12에서 CACHE 값을 바꿔 비교하기 쉽고, `INSERT ... SELECT seq.NEXTVAL` 집합 처리(S06)에도 그대로 쓸 수 있다.
+
+### B14. 시드 데이터와 감사 [결정]
+
+- 합성 데이터 생성기는 API를 거치지 않고 JDBC 배치로 적재한다. 감사는 적재 1회당 1행(action=SEED, seed·건수·커밋 해시 기록)으로 남긴다.
+
+---
+
+## C. 기술 버전과 환경 (제안 (2))
+
+| 항목 | 결정 | 확인 방법 |
+| --- | --- | --- |
+| Java | 21 (Gradle toolchain으로 고정. 이 PC의 기본 `java`는 25이므로 toolchain 필수) | `./gradlew -v` |
+| Spring Boot | [확정 Q5] 4.x 최신 패치 (Spring Batch 6, MyBatis Spring Boot Starter 4.x) | 0주차 빌드에서 버전 조합 확인 후 `libs.versions.toml`에 고정 |
+| DB 이미지 | [확정 Q6] `gvenzl/oracle-free` 태그 고정. Testcontainers `oracle-free` 모듈의 기본 이미지라 로컬과 CI가 같은 이미지를 쓴다 | `SELECT banner_full FROM v$version` 결과를 측정 기록에 남김 |
+| DB 제한 | compose에서 `cpus: 2`, `mem_limit: 2g`. Free 자체 제한과 같다 | `docker stats` |
+| 마이그레이션 | Flyway + `flyway-database-oracle`. 26ai가 지원되지 않으면 명세대로 대체 방법을 ADR로 남긴다 | 0주차에 빈 마이그레이션 1개 적용 |
+| 테스트 DB | Testcontainers Oracle Free. 통합 테스트와 CI에서 사용 | CI 통과 |
+| 명령 | Gradle 태스크가 원본이고 Makefile은 얇은 래퍼(`make seed SIZE=1m` → `./gradlew :tools:seed:run --args=...`). Windows에서는 gradlew를 직접 쓴다 | — |
+
+### 저장량 예산 (추정, 3주차에 DBA_SEGMENTS로 실측)
+
+가정: 거래 100만 건, 업무일 20일, 포트폴리오 100개, 채권 2,000개, 포트폴리오×채권 보유 조합 5만 개.
+
+| 대상 | 행 수 (추정) | 테이블+인덱스 (추정) |
+| --- | --- | --- |
+| TRADE_INTAKE | 100만 | 약 0.35GB |
+| TRADE_POSTING | 약 200만 (기준 2개) | 약 0.4GB |
+| POSITION_DAY_SNAPSHOT | 10만/일 × 20일 = 200만 | 약 0.3GB |
+| CHANGE_AUDIT | 시드 제외 시 소량 | 0.1GB 미만 |
+| 기타 | — | 0.1GB 미만 |
+| 합계 (개발 스키마 1개) | — | **약 1.2GB** |
+
+실험 스키마를 따로 두면 약 2배인 2.5GB로, 12GB 한도 안에 든다. 수백만 건(백로그 6순위)은 스키마 하나만 유지해야 한다. 위 수치는 모두 NOT_MEASURED 추정이다.
+
+---
+
+## D. Gradle 최소 멀티모듈 구조 (제안 (3))
+
+```
+bondflow/
+├─ settings.gradle.kts, build.gradle.kts, gradle/libs.versions.toml
+├─ modules/
+│  ├─ domain/      순수 Java 21. 산식(경과이자·환산·손익·이표·보유기간 이자), enum, 값 객체. Spring 의존 없음
+│  └─ app/         Spring Boot. REST API, MyBatis 매퍼, Spring Batch 마감 Job, Flyway 실행
+├─ db/migration/   Flyway SQL (app 모듈이 리소스로 포함)
+├─ tests/sql/      대사 SQL (app 통합 테스트와 CI가 실행)
+├─ api/openapi.yaml
+├─ docs/{adr, conventions, experiments, runbook, postmortems, proposals}
+├─ docker-compose.yml, Makefile, CLAUDE.md, .mcp.json
+├─ tools/seed/     3주차에 추가 (Gradle 하위 프로젝트)
+└─ tools/chaos/    6주차에 추가
+```
+
+- API와 Batch를 한 Spring Boot 앱에 둔다. 마감은 항상 사람이 API로 시작하므로, 같은 프로세스에서 JobLauncher를 호출하는 쪽이 단순하다.
+- `apps/web`은 핵심판에서 만들지 않는다. 위치만 예약한다.
+- domain을 분리하는 이유: 골든 테스트가 DB 없이 몇 초 안에 돈다. 산식 코드가 MyBatis나 Spring에 묶이지 않는다.
+
+---
+
+## E. 골든 데이터 기반 불변식 테스트 (제안 (4))
+
+손계산 기대값은 docs/conventions/golden-cases.md에 계산 과정과 함께 적는다(이동평균, ACT_ACT_ICMA, 가중평균 취득일 기준). 테스트는 기대값을 먼저 커밋하고 구현은 그 뒤에 한다(test-qa 담당).
+
+### 골든 케이스 (domain 모듈 단위 테스트)
+
+| ID | 항목 | 케이스 | 주차 |
+| --- | --- | --- | --- |
+| G-AI-01~03 | 경과이자 | 이자기간 첫날 결제(0원), 기간 중간, 이자지급일 전날 | 1 |
+| G-PX-01~03 | 단가↔금액 | 액면가 단가, 할증 단가, 절사가 일어나는 단가 | 1 |
+| G-PNL-01~03 | 매매손익 | 단일 매수 후 전량 매도, 2회 매수 후 일부 매도(이동평균), 손실 매도 | 1 |
+| G-CF-01~03 | 이표·만기 | 정기 이표 지급, 이표채 만기(마지막 이표 + 원금), 할인채 만기 | 3 |
+| G-HI-01~02 | 보유기간 이자 | 이자기간 내 매수·매도, 이자지급일을 넘긴 보유 | 3 |
+
+### 불변식·통합 테스트 (app 모듈, Testcontainers Oracle)
+
+| ID | 불변식 | 근거 | 주차 |
+| --- | --- | --- | --- |
+| INV-01 | POSITION = 시작 잔고 + ACTIVE 반영(거래+현금흐름)의 순변동, 기준별 | 필수 테스트 1 | 1 |
+| INV-02 | BOND_HOLDING_SUMMARY.total_quantity = 해당 채권 POSITION 합, 기준별 | ADR-003 대사 | 1 |
+| INV-03 | 완료된 업무일 스냅샷 = 그날 마감 직후 POSITION | 필수 테스트 3 | 2 |
+| INV-04 | 같은 업무일 재실행·재시작 후 중복 반영 0 (유효 행 조건부 유니크 위반 0) | 필수 테스트 4 | 2 |
+| INV-05 | 롤백 후 상태 해시 = 마감 전 상태 해시 | 필수 테스트 4 | 2 |
+| INV-06 | 포트폴리오 A가 HELD·FAILED여도 B의 반영·잔고·포트폴리오 해시가 A 없이 마감한 결과와 같음 | 필수 테스트 5 | 2 |
+| INV-07 | 거래 입력 순서를 섞어도 상태 해시 동일 | 필수 테스트 6 | 2 |
+| INV-08 | NAIVE 모드와 CHUNK 모드의 마감 후 상태 해시 동일 | A4 | 2 |
+| INV-09 | 같은 trade_ref 재입력 거부, T+0/T+1 결제일 계산, 마감 전 취소 허용·마감 후 취소 거부(409, 반영·잔고 변화 없음) | 필수 테스트 7 | 1~2 |
+| INV-10 | intake_status=CLOSED이면 거래 입력 거부 | 필수 테스트 11 | 1 |
+| INV-11 | 부분 재마감 후 대사 통과, 보류 포트폴리오만 미마감 | O1 | 2 |
+| INV-12 | 하트비트 정지 시 멈춤 의심 경고, 실제 락 대기(blocking_session 존재)와 구분 | 필수 테스트 8 | 4 |
+| INV-13 | 청크 커밋 중 프로세스 강제 종료 후 재시작 시 커밋된 청크 재반영 0, 대사 통과 | 필수 테스트 10 | 6 |
+| INV-14 | 이표일·만기일 반영이 골든 값과 일치하고 INV-01, INV-02 유지 | 필수 테스트 9 | 3 |
+
+대사 SQL(tests/sql)은 INV-01, INV-02, INV-03을 SQL로 표현한 것이다. 결과가 0행이면 통과로 본다.
+
+---
+
+## F. 사용자 결정 기록 (2026-12-17)
+
+| ID | 질문 | 결정 |
+| --- | --- | --- |
+| Q1 | 롤백 방식 | 반영 행 ROLLED_BACK 상태 + ACTIVE 행 조건부 유니크(함수 기반 인덱스) |
+| Q2 | 원가법 | 이동평균 |
+| Q3 | 일수 계산 관행 | ACT_ACT_ICMA 하나만 구현 |
+| Q4 | 보유기간 이자 정의 | 가중평균 취득일 기준 ACT/365 |
+| Q5 | Spring Boot 버전 | 4.x |
+| Q6 | Oracle 이미지 | gvenzl/oracle-free 태그 고정 |
+| Q7 | 마감 후 취소 | **금지** (권장안 "다음 업무일 REVERSAL" 대신 선택). 마감 후 정정은 백로그 O4 |
+| Q8 | 다음 업무일 마감 조건 | 직전 영업일 COMPLETED 필수 |
+
+## G. 데이터 사전 초안 변경 목록
+
+이 문서의 결정으로 데이터 사전 초안에서 바뀌는 곳이다. 스키마(1주차 Flyway) 작성 전에 초안 문서에도 반영한다.
+
+| 테이블 | 변경 | 근거 |
+| --- | --- | --- |
+| 공통 | 금액 컬럼 NUMBER(18,2) → NUMBER(18,0), 원 미만 절사 | B1 |
+| 공통 | ID는 테이블별 명명 SEQUENCE (CACHE 20) | B13 |
+| BOND_INSTRUMENT | day_count_convention CHECK = 'ACT_ACT_ICMA' | B3 |
+| BOND_COUPON_SCHEDULE | 할인채도 행 1개(coupon_rate 0, is_final Y) | B5 |
+| BUSINESS_DAY | close_status에 FAILED 추가 | B9 |
+| TRADE_POSTING | posting_status(ACTIVE, ROLLED_BACK), rolled_back_by 추가. UK → ACTIVE 행 조건부 유니크 인덱스. 핵심판은 posting_kind=NORMAL만 생성 | A2, B7 |
+| CASHFLOW_POSTING | basis, quantity_delta, book_amount_delta, realized_pnl, posting_status, rolled_back_by 추가. 유니크 키에 basis 포함, ACTIVE 행 조건부 | A2, B5 |
+| POSITION | avg_acquired_date 추가 | B4 |
