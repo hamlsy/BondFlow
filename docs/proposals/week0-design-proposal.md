@@ -258,6 +258,7 @@ bondflow/
 | INV-14 | 이표일·만기일 반영이 골든 값과 일치하고 INV-01, INV-02 유지 | 필수 테스트 9 | 3 |
 | INV-15 | 체결 마감 D 미완료 시 결제 마감 D 시작 거부. 결제 D가 NOT_STARTED가 아니면 체결 D 롤백 거부 | H2 | 2 |
 | INV-16 | 같은 기준의 뒤 날이 NOT_STARTED가 아니면 롤백 409(LATER_DAY_CLOSED), 상태 변화 없음 | H3 | 2 |
+| INV-17 | 어떤 마감 뒤에도 결제 기준·체결 기준 POSITION 수량 ≥ 0, 매도 가능 수량 초과 매도는 보류 | I2 | 2 |
 
 대사 SQL(tests/sql)은 INV-01, INV-02, INV-03을 SQL로 표현한 것이다. 결과가 0행이면 통과로 본다.
 
@@ -359,6 +360,37 @@ bondflow/
 | 재현성 | seed=42 기본. 실행마다 seed, 건수, 분포 파라미터를 측정 기록에 남긴다 |
 | 결제 주기 비율 | 별도 결정 전까지 T0 50%, T1 50% (설정값) |
 
+## I. 3차 결정 (2026-12-17)
+
+앞 절과 다르면 **이 절이 우선한다.**
+
+### I1. 거래 입력 날짜와 입력 마감
+
+- 거래의 trade_date는 **현재 업무일**만 허용한다. 현재 업무일 = execution_close_status가 COMPLETED가 아닌 가장 이른 영업일이다. 다른 날짜는 409(`NOT_CURRENT_BUSINESS_DAY`)로 거부한다.
+- 입력 마감 플래그는 OPERATOR가 `intake:close` API로 직접 닫는다. 닫히지 않았으면 체결 마감 시작을 거부한다(`INTAKE_OPEN`).
+  - H1 baseline은 설정 `close.require-intake-closed=false`로 이 검사를 끈다.
+  - 닫기와 열기는 모두 감사에 남긴다.
+- 수량은 0보다 크고, 채권의 face_unit 배수여야 한다(`INVALID_QUANTITY`).
+
+### I2. 매도 가능 수량 = 매도 결제일의 예상 결제 기준 잔고 (사용자 결정, 범위 변경)
+
+- 매도 점검은 체결 기준 잔고가 아니라 **결제 기준 잔고**로 한다. 기준 수량은 "이미 결제된 수량"이 아니라, 매도 결제일 시점에 **예상되는 결제 기준 잔고**다.
+- 규칙 `SELL_EXCEEDS_AVAILABLE`가 초안의 `SELL_EXCEEDS_POSITION`을 대신한다. 체결 마감 PRECHECK에서 결정적 정렬 순서대로 점검한다.
+  - 예상 결제잔고(t) = 결제 기준 POSITION + Σ(결제 미반영 ACTIVE 매수 중 결제일 ≤ t) − Σ(결제 미반영 ACTIVE 매도 중 결제일 ≤ t, 정렬상 앞선 매도와 이번 매도 포함)
+  - 매도 결제일 이후의 모든 미결제 결제일 t에서(핵심판은 T0/T1뿐이라 D, D+1) 예상 결제잔고(t) ≥ 0이어야 통과한다.
+- 효과:
+  - 결제 기준 잔고는 어느 시점에도 음수가 되지 않는다. 그래서 결제 마감용 음수 규칙은 두지 않는다.
+  - 체결 기준 잔고도 마지막 결제일의 예상값과 같으므로 음수가 되지 않는다.
+  - "어제 T+1로 산 채권(오늘 결제)을 오늘 T+0으로 판다"는 통과한다. O3 현업 문제("환수 예정 채권의 당일 매도가 막힘")를 BondFlow가 해결하는 사례가 된다.
+- **범위 변경:** 운영 시나리오 O3(결제 기준 가용수량 규칙)를 백로그 1순위에서 **핵심판 2주차**로 옮긴다. 백로그 1순위에는 원천징수와 세금만 남는다. 규칙 문서는 docs/conventions/available-quantity.md에 쓴다.
+- 테스트 추가: G-AV-01~03(T+1 매수 후 당일 T+0 매도 허용, 결제 전 이중 매도 차단, T+1 매도 후 T+0 매수로 메꾸는 경우)과 INV-17.
+
+### I3. 개발·측정 환경
+
+- **금지어 목록:** 저장소 밖의 로컬 비공개 파일(`~/.bondflow/denylist.txt`)에 둔다. pre-commit hook이 이 파일을 읽어 검사하고, 파일이 없으면 커밋을 막는다. CI는 GitHub Secret으로 같은 목록을 받아 검사한다. 저장소에는 형식 예시(`docs/conventions/denylist.example.txt`, 실제 단어 없음)만 둔다.
+- **측정 실행:** 측정할 때는 앱도 컨테이너로 돌린다(2 CPU, `-Xmx1g -Xms1g`, GC 로그 `-Xlog:gc*`). 개발은 호스트에서 한다. 실행마다 JVM 옵션, 이미지 태그, 커밋 해시를 측정 기록에 남긴다.
+- **청크 크기:** 기본 1,000건이다. MyBatis 커서 fetchSize도 1,000으로 시작한다. 값을 바꾸는 것은 S07·P07 실험에서만 한다.
+
 ## G. 데이터 사전 초안 변경 목록
 
 이 문서의 결정으로 데이터 사전 초안에서 바뀌는 곳이다. 스키마(1주차 Flyway) 작성 전에 초안 문서에도 반영한다.
@@ -379,3 +411,4 @@ bondflow/
 | PRECHECK_ERROR | rule_name에 EXECUTION_NOT_POSTED 추가 | H1 |
 | TRADE_INTAKE | settlement_cycle(T0, T1) 추가, yield_rate 제거 | H4 |
 | BOND_COUPON_SCHEDULE | period_start/end는 미조정, payment_date만 다음 영업일 조정 | H8 |
+| PRECHECK_ERROR | rule_name SELL_EXCEEDS_POSITION → SELL_EXCEEDS_AVAILABLE | I2 |
