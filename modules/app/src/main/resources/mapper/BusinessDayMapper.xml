@@ -24,14 +24,14 @@
 
     <update id="closeIntake">
         UPDATE business_day
-           SET intake_status = 'CLOSED', updated_at = SYSTIMESTAMP
+           SET intake_status = 'CLOSED', updated_at = CAST(SYSTIMESTAMP AT TIME ZONE 'Asia/Seoul' AS TIMESTAMP)
          WHERE biz_date = #{bizDate}
            AND intake_status = 'OPEN'
     </update>
 
     <update id="openIntake">
         UPDATE business_day
-           SET intake_status = 'OPEN', updated_at = SYSTIMESTAMP
+           SET intake_status = 'OPEN', updated_at = CAST(SYSTIMESTAMP AT TIME ZONE 'Asia/Seoul' AS TIMESTAMP)
          WHERE biz_date = #{bizDate}
            AND intake_status = 'CLOSED'
            AND execution_close_status = 'NOT_STARTED'

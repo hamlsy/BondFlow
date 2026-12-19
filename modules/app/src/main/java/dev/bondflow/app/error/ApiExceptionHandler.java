@@ -38,6 +38,11 @@ public class ApiExceptionHandler {
                 List.of(new ApiException.FieldError(e.getParameterName(), "required")));
     }
 
+    @ExceptionHandler(IllegalStateException.class)
+    ResponseEntity<ProblemDetail> handleIllegalState(IllegalStateException e) {
+        return problem(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", e.getMessage(), List.of());
+    }
+
     private static ResponseEntity<ProblemDetail> problem(HttpStatus status, String code, String detail,
                                                          List<ApiException.FieldError> errors) {
         ProblemDetail body = ProblemDetail.forStatusAndDetail(status, detail);

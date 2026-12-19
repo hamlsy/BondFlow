@@ -29,6 +29,12 @@ public class BusinessDayService {
         return day;
     }
 
+    /** 없으면 null. */
+    @Transactional(readOnly = true)
+    public BusinessDay find(LocalDate bizDate) {
+        return mapper.findByDate(bizDate);
+    }
+
     @Transactional(readOnly = true)
     public LocalDate currentBusinessDay() {
         LocalDate current = mapper.findCurrentBusinessDay();
@@ -53,13 +59,12 @@ public class BusinessDayService {
 
     @Transactional
     public BusinessDay closeIntake(LocalDate bizDate, String reason) {
-        BusinessDay day = requireBusinessDay(bizDate);
+        requireBusinessDay(bizDate);
         if (mapper.closeIntake(bizDate) == 1) {
             audit.write("BUSINESS_DAY", bizDate.toString(), "INTAKE_CLOSE",
                     Map.of("intakeStatus", "OPEN"), Map.of("intakeStatus", "CLOSED"), reason);
-            return mapper.findByDate(bizDate);
         }
-        return day;
+        return mapper.findByDate(bizDate);
     }
 
     @Transactional

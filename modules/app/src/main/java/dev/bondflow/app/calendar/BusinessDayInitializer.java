@@ -45,8 +45,9 @@ public class BusinessDayInitializer implements ApplicationRunner {
                 USING (SELECT ? AS biz_date, ? AS is_business_day FROM dual) s
                 ON (d.biz_date = s.biz_date)
                 WHEN NOT MATCHED THEN INSERT
-                    (biz_date, is_business_day, intake_status, execution_close_status, settlement_close_status)
-                VALUES (s.biz_date, s.is_business_day, 'OPEN', 'NOT_STARTED', 'NOT_STARTED')""", rows);
+                    (biz_date, is_business_day, intake_status, execution_close_status, settlement_close_status, updated_at)
+                VALUES (s.biz_date, s.is_business_day, 'OPEN', 'NOT_STARTED', 'NOT_STARTED',
+                        CAST(SYSTIMESTAMP AT TIME ZONE 'Asia/Seoul' AS TIMESTAMP))""", rows);
         long inserted = java.util.Arrays.stream(counts).filter(c -> c > 0).count();
         log.info("business_day calendar {}~{}: {} days checked, {} inserted", config.from(), config.to(),
                 rows.size(), inserted);

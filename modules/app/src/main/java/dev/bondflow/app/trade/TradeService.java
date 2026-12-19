@@ -56,11 +56,16 @@ public class TradeService {
             throw ApiException.unprocessable("BOND_NOT_ACTIVE", "bond is " + ref.bondStatus());
         }
 
-        BusinessDay day = businessDays.get(req.tradeDate());
+        BusinessDay day = businessDays.find(req.tradeDate());
+        LocalDate current = businessDays.currentBusinessDay();
+        if (day == null) {
+            // 캘린더 범위 밖 날짜는 현재 업무일일 수 없다
+            throw ApiException.conflict("NOT_CURRENT_BUSINESS_DAY",
+                    "trade date " + req.tradeDate() + " is not the current business day " + current);
+        }
         if (!day.businessDay()) {
             throw ApiException.conflict("NOT_BUSINESS_DAY", req.tradeDate() + " is not a business day");
         }
-        LocalDate current = businessDays.currentBusinessDay();
         if (!req.tradeDate().equals(current)) {
             throw ApiException.conflict("NOT_CURRENT_BUSINESS_DAY",
                     "trade date " + req.tradeDate() + " is not the current business day " + current);

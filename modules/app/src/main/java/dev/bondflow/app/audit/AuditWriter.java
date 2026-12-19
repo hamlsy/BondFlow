@@ -26,8 +26,8 @@ public class AuditWriter {
                       Map<String, ?> before, Map<String, ?> after, String reason) {
         jdbc.update("""
                 INSERT INTO change_audit
-                    (audit_id, entity_type, entity_id, action, before_value, after_value, reason, actor)
-                VALUES (change_audit_seq.NEXTVAL, ?, ?, ?, ?, ?, ?, ?)""",
+                    (audit_id, entity_type, entity_id, action, before_value, after_value, reason, actor, occurred_at)
+                VALUES (change_audit_seq.NEXTVAL, ?, ?, ?, ?, ?, ?, ?, CAST(SYSTIMESTAMP AT TIME ZONE 'Asia/Seoul' AS TIMESTAMP))""",
                 entityType, entityId, action, toJson(before), toJson(after), reason, actor);
     }
 

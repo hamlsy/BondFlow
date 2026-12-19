@@ -12,6 +12,8 @@ spring:
     deserialization:
       # api/openapi.yaml의 additionalProperties: false
       fail-on-unknown-properties: true
+      # type: integer 필드에 소수가 오면 잘라내지 않고 400으로 거부한다
+      accept-float-as-int: false
 
 bondflow:
   # 핵심판은 인증이 없다. 입력자·실행자는 이 고정 계정 이름으로 기록한다(A3).

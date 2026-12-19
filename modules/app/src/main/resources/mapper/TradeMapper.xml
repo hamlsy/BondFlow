@@ -35,10 +35,10 @@
     <insert id="insert">
         INSERT INTO trade_intake
             (trade_id, trade_ref, portfolio_id, bond_id, side, trade_date, settlement_cycle, settlement_date,
-             quantity, clean_price, status, created_by)
+             quantity, clean_price, status, created_by, created_at)
         VALUES
             (#{tradeId}, #{tradeRef}, #{portfolioId}, #{bondId}, #{side}, #{tradeDate}, #{settlementCycle},
-             #{settlementDate}, #{quantity}, #{cleanPrice}, 'ACTIVE', #{createdBy})
+             #{settlementDate}, #{quantity}, #{cleanPrice}, 'ACTIVE', #{createdBy}, CAST(SYSTIMESTAMP AT TIME ZONE 'Asia/Seoul' AS TIMESTAMP))
     </insert>
 
     <select id="findById" resultType="dev.bondflow.app.trade.Trade">
@@ -63,7 +63,7 @@
 
     <update id="cancel">
         UPDATE trade_intake
-           SET status = 'CANCELLED', cancelled_at = SYSTIMESTAMP
+           SET status = 'CANCELLED', cancelled_at = CAST(SYSTIMESTAMP AT TIME ZONE 'Asia/Seoul' AS TIMESTAMP)
          WHERE trade_id = #{tradeId}
            AND status = 'ACTIVE'
     </update>
