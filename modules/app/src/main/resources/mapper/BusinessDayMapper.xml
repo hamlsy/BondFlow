@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="dev.bondflow.app.businessday.BusinessDayMapper">
+
+    <select id="findByDate" resultType="dev.bondflow.app.businessday.BusinessDay">
+        SELECT biz_date, is_business_day, intake_status, execution_close_status, settlement_close_status, updated_at
+          FROM business_day
+         WHERE biz_date = #{bizDate}
+    </select>
+
+    <select id="findCurrentBusinessDay" resultType="java.time.LocalDate">
+        SELECT MIN(biz_date)
+          FROM business_day
+         WHERE is_business_day = 'Y'
+           AND execution_close_status &lt;&gt; 'COMPLETED'
+    </select>
+
+    <select id="findNextBusinessDay" resultType="java.time.LocalDate">
+        SELECT MIN(biz_date)
+          FROM business_day
+         WHERE biz_date &gt; #{date}
+           AND is_business_day = 'Y'
+    </select>
+
+    <update id="closeIntake">
+        UPDATE business_day
+           SET intake_status = 'CLOSED', updated_at = SYSTIMESTAMP
+         WHERE biz_date = #{bizDate}
+           AND intake_status = 'OPEN'
+    </update>
+
+    <update id="openIntake">
+        UPDATE business_day
+           SET intake_status = 'OPEN', updated_at = SYSTIMESTAMP
+         WHERE biz_date = #{bizDate}
+           AND intake_status = 'CLOSED'
+           AND execution_close_status = 'NOT_STARTED'
+    </update>
+</mapper>

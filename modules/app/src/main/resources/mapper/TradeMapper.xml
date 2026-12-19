@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="dev.bondflow.app.trade.TradeMapper">
+
+    <sql id="columns">
+        trade_id, trade_ref, portfolio_id, bond_id, side, trade_date, settlement_cycle, settlement_date,
+        quantity, clean_price, accrued_interest, settlement_amount, status, cancelled_at, created_by, created_at
+    </sql>
+
+    <sql id="filter">
+        <where>
+            <if test="q.bizDate != null">AND trade_date = #{q.bizDate}</if>
+            <if test="q.portfolioId != null">AND portfolio_id = #{q.portfolioId}</if>
+            <if test="q.bondId != null">AND bond_id = #{q.bondId}</if>
+            <if test="q.status != null">AND status = #{q.status}</if>
+        </where>
+    </sql>
+
+    <select id="nextTradeId" resultType="long">
+        SELECT trade_intake_seq.NEXTVAL FROM dual
+    </select>
+
+    <select id="findRefData" resultType="dev.bondflow.app.trade.TradeRefData">
+        SELECT (SELECT status FROM portfolio WHERE portfolio_id = #{portfolioId}) AS portfolio_status,
+               (SELECT status FROM bond_instrument WHERE bond_id = #{bondId}) AS bond_status,
+               (SELECT face_unit FROM bond_instrument WHERE bond_id = #{bondId}) AS face_unit
+          FROM dual
+    </select>
+
+    <select id="existsByTradeRef" resultType="boolean">
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM trade_intake WHERE trade_ref = #{tradeRef}) THEN 1 ELSE 0 END
+          FROM dual
+    </select>
+
+    <insert id="insert">
+        INSERT INTO trade_intake
+            (trade_id, trade_ref, portfolio_id, bond_id, side, trade_date, settlement_cycle, settlement_date,
+             quantity, clean_price, status, created_by)
+        VALUES
+            (#{tradeId}, #{tradeRef}, #{portfolioId}, #{bondId}, #{side}, #{tradeDate}, #{settlementCycle},
+             #{settlementDate}, #{quantity}, #{cleanPrice}, 'ACTIVE', #{createdBy})
+    </insert>
+
+    <select id="findById" resultType="dev.bondflow.app.trade.Trade">
+        SELECT <include refid="columns"/>
+          FROM trade_intake
+         WHERE trade_id = #{tradeId}
+    </select>
+
+    <!-- 결정적 정렬 (portfolio_id, bond_id, trade_date, trade_ref) -->
+    <select id="search" resultType="dev.bondflow.app.trade.Trade">
+        SELECT <include refid="columns"/>
+          FROM trade_intake
+        <include refid="filter"/>
+         ORDER BY portfolio_id, bond_id, trade_date, trade_ref
+        OFFSET #{q.offset} ROWS FETCH NEXT #{q.size} ROWS ONLY
+    </select>
+
+    <select id="count" resultType="long">
+        SELECT COUNT(*) FROM trade_intake
+        <include refid="filter"/>
+    </select>
+
+    <update id="cancel">
+        UPDATE trade_intake
+           SET status = 'CANCELLED', cancelled_at = SYSTIMESTAMP
+         WHERE trade_id = #{tradeId}
+           AND status = 'ACTIVE'
+    </update>
+</mapper>
