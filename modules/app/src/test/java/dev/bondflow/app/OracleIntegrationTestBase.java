@@ -224,6 +224,33 @@ abstract class OracleIntegrationTestBase {
         return jdbc.queryForMap("SELECT * FROM business_day WHERE biz_date = TO_DATE(?, 'YYYY-MM-DD')", date);
     }
 
+    static final java.time.ZoneId SEOUL = java.time.ZoneId.of("Asia/Seoul");
+    static final Duration CLOCK_TOLERANCE = Duration.ofMinutes(5);
+
+    /** 응답 시각이 +09:00 오프셋을 갖고 지금(서울) ±5분 안인지 확인한다. */
+    protected static void assertSeoulNow(String isoOffsetDateTime) {
+        java.time.OffsetDateTime actual = java.time.OffsetDateTime.parse(isoOffsetDateTime);
+        org.assertj.core.api.Assertions.assertThat(actual.getOffset())
+                .as("오프셋: %s", isoOffsetDateTime).isEqualTo(java.time.ZoneOffset.ofHours(9));
+        java.time.OffsetDateTime now = java.time.OffsetDateTime.now(SEOUL);
+        org.assertj.core.api.Assertions.assertThat(Duration.between(actual, now).abs())
+                .as("지금(서울 %s)과의 차이: %s", now, isoOffsetDateTime).isLessThanOrEqualTo(CLOCK_TOLERANCE);
+    }
+
+    /** 시간대 없는 DB TIMESTAMP가 서울 벽시계 기준 지금 ±5분 안인지 확인한다. */
+    protected static void assertSeoulNow(java.time.LocalDateTime actual) {
+        java.time.LocalDateTime now = java.time.LocalDateTime.now(SEOUL);
+        org.assertj.core.api.Assertions.assertThat(Duration.between(actual, now).abs())
+                .as("지금(서울 %s)과의 차이: %s", now, actual).isLessThanOrEqualTo(CLOCK_TOLERANCE);
+    }
+
+    protected java.time.LocalDateTime latestAuditOccurredAt() {
+        java.sql.Timestamp ts = jdbc.queryForObject(
+                "SELECT occurred_at FROM change_audit ORDER BY audit_id DESC FETCH FIRST 1 ROWS ONLY",
+                java.sql.Timestamp.class);
+        return ts.toLocalDateTime();
+    }
+
     protected int count(String sql, Object... args) {
         Integer n = jdbc.queryForObject(sql, Integer.class, args);
         return n == null ? 0 : n;

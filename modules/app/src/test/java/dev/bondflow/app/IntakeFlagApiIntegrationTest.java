@@ -60,6 +60,27 @@ class IntakeFlagApiIntegrationTest extends OracleIntegrationTestBase {
     }
 
     @Test
+    @DisplayName("닫기 후 응답 updatedAt과 INTAKE_CLOSE 감사 occurred_at은 서울 시각(+09:00, 지금 ±5분)이다")
+    void closeTimestampsAreSeoulTime() throws Exception {
+        String body = close(TODAY).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+
+        assertSeoulNow((String) com.jayway.jsonpath.JsonPath.read(body, "$.updatedAt"));
+        assertSeoulNow(latestAuditOccurredAt());
+    }
+
+    @Test
+    @DisplayName("닫기 응답은 항상 최신 상태다: DB에서 이미 CLOSED로 바뀐 날을 닫아도 intakeStatus=CLOSED")
+    void closeResponseReflectsLatestState() throws Exception {
+        setIntakeStatus(TODAY, "CLOSED");
+
+        close(TODAY)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.bizDate").value(TODAY))
+                .andExpect(jsonPath("$.intakeStatus").value("CLOSED"));
+        assertThat(businessDayAudits()).isEmpty();
+    }
+
+    @Test
     @DisplayName("닫기 사유를 보내면 감사 reason에 남는다")
     void closeIntakeWithReason() throws Exception {
         mvc.perform(post("/api/business-days/{date}/intake:close", TODAY)

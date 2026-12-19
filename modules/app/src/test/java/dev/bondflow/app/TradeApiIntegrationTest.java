@@ -303,6 +303,62 @@ class TradeApiIntegrationTest extends OracleIntegrationTestBase {
         }
 
         @Test
+        @DisplayName("캘린더 범위 밖 체결일(2030-01-02, BUSINESS_DAY 행 없음)은 409 NOT_CURRENT_BUSINESS_DAY (404 아님)")
+        void tradeDateOutsideCalendarIsNotCurrentBusinessDay() throws Exception {
+            expectProblem(postTrade(tradeJson("TR-2030", PORTFOLIO_A, BOND_X, "BUY", "2030-01-02", "T0",
+                    10_000_000L, "10050.000", null)), 409, "NOT_CURRENT_BUSINESS_DAY");
+            assertThat(tradeCount()).isZero();
+            assertThat(auditCount()).isZero();
+        }
+
+        @Test
+        @DisplayName("정수 필드(quantity)에 소수를 보내면 잘라서 받지 않고 400 VALIDATION_FAILED")
+        void fractionalQuantityIsValidationFailure() throws Exception {
+            String json = """
+                    {
+                      "tradeRef": "TR-FRAC-Q",
+                      "portfolioId": %d,
+                      "bondId": %d,
+                      "side": "BUY",
+                      "tradeDate": "%s",
+                      "settlementCycle": "T0",
+                      "quantity": 10000000.5,
+                      "cleanPrice": 10050.000
+                    }
+                    """.formatted(PORTFOLIO_A, BOND_X, TODAY);
+            expectProblem(postTrade(json), 400, "VALIDATION_FAILED");
+            assertThat(tradeCount()).isZero();
+        }
+
+        @Test
+        @DisplayName("정수 필드(portfolioId)에 소수를 보내면 잘라서 받지 않고 400 VALIDATION_FAILED")
+        void fractionalPortfolioIdIsValidationFailure() throws Exception {
+            String json = """
+                    {
+                      "tradeRef": "TR-FRAC-P",
+                      "portfolioId": %d.5,
+                      "bondId": %d,
+                      "side": "BUY",
+                      "tradeDate": "%s",
+                      "settlementCycle": "T0",
+                      "quantity": 10000000,
+                      "cleanPrice": 10050.000
+                    }
+                    """.formatted(PORTFOLIO_A, BOND_X, TODAY);
+            expectProblem(postTrade(json), 400, "VALIDATION_FAILED");
+            assertThat(tradeCount()).isZero();
+        }
+
+        @Test
+        @DisplayName("등록 응답 createdAt과 감사 occurred_at은 서울 시각(+09:00, 지금 ±5분)이다")
+        void createdAtIsSeoulTime() throws Exception {
+            MvcResult result = postTrade(validBuy("TR-TIME")).andExpect(status().isCreated()).andReturn();
+
+            assertSeoulNow((String) JsonPath.read(result.getResponse().getContentAsString(), "$.createdAt"));
+            assertSeoulNow(latestAuditOccurredAt());
+        }
+
+        @Test
         @DisplayName("필수 필드(side)가 빠지면 400 VALIDATION_FAILED, errors에 필드 사유가 있다")
         void missingRequiredFieldIsValidationFailure() throws Exception {
             String json = """
@@ -500,6 +556,17 @@ class TradeApiIntegrationTest extends OracleIntegrationTestBase {
             assertThat(audits.get(0).get("ENTITY_ID")).isEqualTo(String.valueOf(tradeId));
             assertThat(audits.get(0).get("REASON")).isEqualTo("입력 오류 정정");
             assertThat(audits.get(0).get("ACTOR")).isEqualTo(ACTOR);
+        }
+
+        @Test
+        @DisplayName("취소 응답 cancelledAt과 CANCEL 감사 occurred_at은 서울 시각(+09:00, 지금 ±5분)이다")
+        void cancelledAtIsSeoulTime() throws Exception {
+            long tradeId = createTrade(validBuy("TR-C-TIME"));
+
+            MvcResult result = cancel(tradeId, "시각 확인").andExpect(status().isOk()).andReturn();
+
+            assertSeoulNow((String) JsonPath.read(result.getResponse().getContentAsString(), "$.cancelledAt"));
+            assertSeoulNow(latestAuditOccurredAt());
         }
 
         @Test

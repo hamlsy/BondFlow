@@ -11,6 +11,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.context.ApplicationContext;
 
 /**
  * 앱 기동 시 영업일 캘린더 초기화(H8, ADR-002)와 업무일 조회 API.
@@ -73,6 +76,33 @@ class BusinessCalendarIntegrationTest extends OracleIntegrationTestBase {
         mvc.perform(get("/api/business-days/{date}", "2030-01-02"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+    }
+
+    @Autowired
+    ApplicationContext context;
+
+    @Test
+    @DisplayName("재기동 안전성: 초기화기를 다시 실행해도 이미 COMPLETED·CLOSED로 바꾼 행과 행 수가 그대로다")
+    void rerunningInitializerKeepsExistingRows() throws Exception {
+        setIntakeStatus("2026-01-02", "CLOSED");
+        setExecutionCloseStatus("2026-01-02", "COMPLETED");
+        jdbc.update("UPDATE business_day SET settlement_close_status = 'COMPLETED' WHERE biz_date = DATE '2026-01-02'");
+        setExecutionCloseStatus("2026-01-05", "COMPLETED");
+        int rowsBefore = count("SELECT COUNT(*) FROM business_day");
+
+        // 구현 클래스(dev.bondflow.app.calendar.BusinessDayInitializer)에 컴파일 의존하지 않도록 빈 이름으로 찾는다
+        ApplicationRunner initializer = context.getBean("businessDayInitializer", ApplicationRunner.class);
+        initializer.run(null);
+
+        assertThat(count("SELECT COUNT(*) FROM business_day")).isEqualTo(rowsBefore);
+        Map<String, Object> day1 = businessDayRow("2026-01-02");
+        assertThat(day1.get("INTAKE_STATUS")).isEqualTo("CLOSED");
+        assertThat(day1.get("EXECUTION_CLOSE_STATUS")).isEqualTo("COMPLETED");
+        assertThat(day1.get("SETTLEMENT_CLOSE_STATUS")).isEqualTo("COMPLETED");
+        assertThat(day1.get("IS_BUSINESS_DAY")).isEqualTo("Y");
+        Map<String, Object> day2 = businessDayRow("2026-01-05");
+        assertThat(day2.get("INTAKE_STATUS")).isEqualTo("OPEN");
+        assertThat(day2.get("EXECUTION_CLOSE_STATUS")).isEqualTo("COMPLETED");
     }
 
     @Test
