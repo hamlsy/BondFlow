@@ -2,39 +2,20 @@ package dev.bondflow.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.time.Duration;
-
 import org.junit.jupiter.api.Test;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.testcontainers.containers.output.Slf4jLogConsumer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.oracle.OracleContainer;
 
 /**
- * 0주차 완료 기준 확인: Oracle Free 컨테이너에서 앱 컨텍스트가 뜨고 Flyway 기준선이 적용된다.
+ * 0주차 완료 기준 확인: Oracle Free 컨테이너에서 앱 컨텍스트가 뜨고 Flyway 마이그레이션이 적용된다.
+ * 컨테이너와 Spring 컨텍스트는 {@link OracleIntegrationTestBase}의 싱글턴을 함께 쓴다(CI에서 Oracle 컨테이너 1개).
  * Docker가 없는 환경에서는 건너뛴다. CI(ubuntu)에서는 항상 실행된다.
  */
-@SpringBootTest
-@Testcontainers(disabledWithoutDocker = true)
-class OracleSmokeTest {
+class OracleSmokeTest extends OracleIntegrationTestBase {
 
-    /** docker-compose.yml과 같은 이미지 태그를 쓴다. 바꿀 때는 두 곳을 함께 바꾼다. */
+    /**
+     * docker-compose.yml과 같은 이미지 태그를 쓴다. 바꿀 때는 두 곳을 함께 바꾼다.
+     * 컴파일 타임 상수라 베이스 클래스의 static 초기화에서 참조해도 클래스 초기화 순환이 생기지 않는다.
+     */
     static final String ORACLE_IMAGE = "gvenzl/oracle-free:23.26.4-faststart";
-
-    @Container
-    @ServiceConnection
-    static OracleContainer oracle = new OracleContainer(ORACLE_IMAGE)
-            // CI 러너에서 첫 기동이 느릴 수 있어 넉넉히 둔다. 실패 원인은 컨테이너 로그로 본다.
-            .withStartupTimeout(Duration.ofMinutes(10))
-            .withLogConsumer(new Slf4jLogConsumer(LoggerFactory.getLogger("oracle-container")));
-
-    @Autowired
-    JdbcTemplate jdbc;
 
     @Test
     void connectsToOracleFree() {
@@ -43,10 +24,11 @@ class OracleSmokeTest {
     }
 
     @Test
-    void appliesFlywayBaseline() {
+    void appliesFlywayMigrations() {
+        // V1(기준선)과 V2(핵심 스키마)가 모두 성공으로 기록되어 있어야 한다. 뒤 버전이 늘어도 이 검사는 유지된다.
         Integer applied = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM \"flyway_schema_history\" WHERE \"version\" = '1' AND \"success\" = 1",
+                "SELECT COUNT(*) FROM \"flyway_schema_history\" WHERE \"version\" IN ('1', '2') AND \"success\" = 1",
                 Integer.class);
-        assertThat(applied).isEqualTo(1);
+        assertThat(applied).isEqualTo(2);
     }
 }
