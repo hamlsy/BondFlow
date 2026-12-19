@@ -1,0 +1,35 @@
+#!/bin/sh
+# BondFlow 커밋 전 검사. 켜기: git config core.hooksPath tools/hooks
+# (1) 공개 저장소 금지어 검사  (2) 단위 테스트(+ tests/sql 대사 SQL은 app 테스트가 실행)
+# 하나라도 실패하면 커밋을 막는다.
+
+set -u
+
+DENYLIST="${BONDFLOW_DENYLIST_FILE:-$HOME/.bondflow/denylist.txt}"
+
+if [ ! -f "$DENYLIST" ]; then
+  echo "pre-commit: 금지어 목록이 없습니다: $DENYLIST" >&2
+  echo "  저장소 밖에 만들고(형식: docs/conventions/denylist.example.txt) 다시 커밋하세요." >&2
+  exit 1
+fi
+
+PATTERNS=$(mktemp)
+trap 'rm -f "$PATTERNS"' EXIT
+# 주석(#)과 빈 줄 제외
+grep -v '^[[:space:]]*#' "$DENYLIST" | sed '/^[[:space:]]*$/d' > "$PATTERNS"
+
+if [ -s "$PATTERNS" ]; then
+  # 스테이징된 내용 기준으로 검사. 일치한 줄은 출력하지 않고 위치만 알린다(금지어가 로그에 남지 않게).
+  if git grep --cached -I -i -l -F -f "$PATTERNS" -- . >/dev/null 2>&1; then
+    echo "pre-commit: 금지어가 들어 있는 파일:" >&2
+    git grep --cached -I -i -l -F -f "$PATTERNS" -- . >&2
+    exit 1
+  fi
+fi
+
+if ! ./gradlew test --quiet --console=plain; then
+  echo "pre-commit: 테스트 실패로 커밋을 막았습니다." >&2
+  exit 1
+fi
+
+exit 0

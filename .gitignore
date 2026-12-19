@@ -1,0 +1,26 @@
+# Gradle
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+out/
+
+# 로컬 환경
+.env
+*.local.*
+.claude/settings.local.json
+
+# 공개 저장소 금지어 목록(저장소 밖 개인 파일로만 둔다. CI는 GitHub Secret 사용)
+denylist*.txt
+!docs/conventions/denylist.example.txt
+
+# oh-my-claudecode 상태
+.omc/
+
+# 측정 산출물 원본(요약만 docs/experiments에 커밋)
+tools/seed/out/
+*.hprof

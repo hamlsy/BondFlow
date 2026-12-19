@@ -1,0 +1,14 @@
+[versions]
+# 2026-12-19 기준 최신 릴리스. 측정 기록의 로직 버전과 함께 남긴다.
+spring-boot = "4.2.1"
+mybatis-spring-boot = "4.1.0"
+# Spring Boot 4.2.1이 관리하는 버전과 같게 둔다(domain 모듈은 Boot BOM을 쓰지 않음).
+junit = "6.1.3"
+
+[libraries]
+junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
+mybatis-spring-boot-starter = { module = "org.mybatis.spring.boot:mybatis-spring-boot-starter", version.ref = "mybatis-spring-boot" }
+mybatis-spring-boot-starter-test = { module = "org.mybatis.spring.boot:mybatis-spring-boot-starter-test", version.ref = "mybatis-spring-boot" }
+
+[plugins]
+spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }

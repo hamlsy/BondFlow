@@ -1,0 +1,25 @@
+# 로컬 Oracle AI Database Free. 이미지 태그는 OracleSmokeTest.ORACLE_IMAGE와 같게 고정한다.
+# 측정 기준: DB 컨테이너 2 CPU / 2GB. 사용: cp .env.example .env 후 docker compose up -d
+services:
+  oracle:
+    image: gvenzl/oracle-free:23.26.4-faststart
+    container_name: bondflow-oracle
+    ports:
+      - "1521:1521"
+    environment:
+      ORACLE_PASSWORD: ${ORACLE_PASSWORD:?set ORACLE_PASSWORD in .env}
+      APP_USER: ${BONDFLOW_DB_USER:-bondflow}
+      APP_USER_PASSWORD: ${BONDFLOW_DB_PASSWORD:?set BONDFLOW_DB_PASSWORD in .env}
+    cpus: 2
+    mem_limit: 2g
+    volumes:
+      - oracle-data:/opt/oracle/oradata
+    healthcheck:
+      test: ["CMD", "healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+volumes:
+  oracle-data:
