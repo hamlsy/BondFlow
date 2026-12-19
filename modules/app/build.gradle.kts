@@ -11,6 +11,7 @@ dependencies {
 
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
     implementation("org.springframework.boot:spring-boot-starter-jdbc")
+    implementation("org.springframework.boot:spring-boot-starter-batch-jdbc")
     implementation("org.springframework.boot:spring-boot-starter-flyway")
     implementation("org.flywaydb:flyway-database-oracle")
     implementation(libs.mybatis.spring.boot.starter)
@@ -28,6 +29,10 @@ dependencies {
 tasks.named<ProcessResources>("processResources") {
     from(rootProject.file("db/migration")) {
         into("db/migration")
+    }
+    // 대사 API가 tests/sql의 대사 SQL을 그대로 실행한다
+    from(rootProject.file("tests/sql")) {
+        into("reconciliation")
     }
 }
 

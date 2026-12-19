@@ -29,6 +29,12 @@ public class BusinessDayService {
         return day;
     }
 
+    /** 행을 FOR UPDATE로 잠그고 읽는다(J6 잠금 순서: business_day → 거래). 없으면 null. 호출자 트랜잭션 안에서 쓴다. */
+    @Transactional
+    public BusinessDay lock(LocalDate bizDate) {
+        return mapper.lockForUpdate(bizDate);
+    }
+
     /** 없으면 null. */
     @Transactional(readOnly = true)
     public BusinessDay find(LocalDate bizDate) {
@@ -92,7 +98,10 @@ public class BusinessDayService {
     }
 
     private BusinessDay requireBusinessDay(LocalDate bizDate) {
-        BusinessDay day = get(bizDate);
+        BusinessDay day = mapper.lockForUpdate(bizDate);
+        if (day == null) {
+            throw ApiException.notFound("business day not found: " + bizDate);
+        }
         if (!day.businessDay()) {
             throw ApiException.conflict("NOT_BUSINESS_DAY", bizDate + " is not a business day");
         }

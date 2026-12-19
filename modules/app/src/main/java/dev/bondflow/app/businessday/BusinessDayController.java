@@ -46,7 +46,7 @@ public class BusinessDayController {
                                       String executionCloseStatus, String settlementCloseStatus,
                                       OffsetDateTime updatedAt) {
 
-        static BusinessDayResponse of(BusinessDay d) {
+        public static BusinessDayResponse of(BusinessDay d) {
             return new BusinessDayResponse(d.bizDate(), d.businessDay(), d.intakeStatus(),
                     d.executionCloseStatus(), d.settlementCloseStatus(),
                     d.updatedAt().atZone(AppConfig.ZONE).toOffsetDateTime());

@@ -8,6 +8,20 @@
          WHERE biz_date = #{bizDate}
     </select>
 
+    <select id="lockForUpdate" resultType="dev.bondflow.app.businessday.BusinessDay">
+        SELECT biz_date, is_business_day, intake_status, execution_close_status, settlement_close_status, updated_at
+          FROM business_day
+         WHERE biz_date = #{bizDate}
+           FOR UPDATE
+    </select>
+
+    <select id="lockForUpdateNowait" resultType="dev.bondflow.app.businessday.BusinessDay">
+        SELECT biz_date, is_business_day, intake_status, execution_close_status, settlement_close_status, updated_at
+          FROM business_day
+         WHERE biz_date = #{bizDate}
+           FOR UPDATE NOWAIT
+    </select>
+
     <select id="findCurrentBusinessDay" resultType="java.time.LocalDate">
         SELECT MIN(biz_date)
           FROM business_day

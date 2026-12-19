@@ -10,6 +10,12 @@ public interface BusinessDayMapper {
 
     BusinessDay findByDate(@Param("bizDate") LocalDate bizDate);
 
+    /** 행 잠금(FOR UPDATE, 대기). 없으면 null. 거래 등록·취소·입력 플래그가 쓴다(J6 잠금 순서). */
+    BusinessDay lockForUpdate(@Param("bizDate") LocalDate bizDate);
+
+    /** 행 잠금(FOR UPDATE NOWAIT). 못 잠그면 CannotAcquireLockException. 마감 시작·재시작·롤백이 쓴다. */
+    BusinessDay lockForUpdateNowait(@Param("bizDate") LocalDate bizDate);
+
     /** 현재 업무일 = 영업일 중 체결 마감이 COMPLETED가 아닌 가장 이른 날. */
     LocalDate findCurrentBusinessDay();
 
