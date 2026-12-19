@@ -2,6 +2,7 @@ package dev.bondflow.domain;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 
 /** 경과이자. 핵심판은 ACT_ACT_ICMA(정기 이자기간)만. docs/conventions/day-count.md. */
 public final class AccruedInterest {
@@ -23,6 +24,35 @@ public final class AccruedInterest {
      */
     public static long actActIcma(long quantity, BigDecimal couponRate, int couponFrequency,
                                   LocalDate periodStart, LocalDate periodEnd, LocalDate settlementDate) {
-        throw new UnsupportedOperationException("구현 전");
+        if (quantity <= 0) {
+            throw new IllegalArgumentException("quantity must be positive: " + quantity);
+        }
+        if (couponRate == null || couponRate.signum() < 0) {
+            throw new IllegalArgumentException("couponRate must be zero or positive: " + couponRate);
+        }
+        if (couponFrequency != 0 && couponFrequency != 1 && couponFrequency != 2 && couponFrequency != 4) {
+            throw new IllegalArgumentException("couponFrequency must be 0, 1, 2 or 4: " + couponFrequency);
+        }
+        if (couponFrequency == 0 && couponRate.signum() != 0) {
+            throw new IllegalArgumentException("zero-coupon bond must have couponRate 0: " + couponRate);
+        }
+        if (periodStart == null || periodEnd == null || settlementDate == null || !periodStart.isBefore(periodEnd)) {
+            throw new IllegalArgumentException("invalid period: " + periodStart + " ~ " + periodEnd);
+        }
+        if (settlementDate.isBefore(periodStart) || !settlementDate.isBefore(periodEnd)) {
+            throw new IllegalArgumentException(
+                    "settlementDate must be in [periodStart, periodEnd): " + settlementDate);
+        }
+        if (couponFrequency == 0) {
+            return 0;
+        }
+        long accruedDays = ChronoUnit.DAYS.between(periodStart, settlementDate);
+        long periodDays = ChronoUnit.DAYS.between(periodStart, periodEnd);
+        // 곱셈을 모두 끝낸 뒤 나눗셈은 한 번만 하고, 마지막에 한 번 절사한다.
+        BigDecimal numerator = BigDecimal.valueOf(quantity)
+                .multiply(couponRate)
+                .multiply(BigDecimal.valueOf(accruedDays));
+        BigDecimal denominator = BigDecimal.valueOf((long) couponFrequency * periodDays);
+        return Amounts.floorDivide(numerator, denominator);
     }
 }

@@ -1,5 +1,7 @@
 package dev.bondflow.domain;
 
+import java.math.BigDecimal;
+
 /** 이동평균 원가와 매매손익. docs/conventions/day-count.md "이동평균 원가와 매매손익". */
 public final class MovingAverageCost {
 
@@ -12,7 +14,14 @@ public final class MovingAverageCost {
      * @throws IllegalArgumentException quantity ≤ 0 또는 cleanAmount &lt; 0
      */
     public static Holding buy(Holding holding, long quantity, long cleanAmount) {
-        throw new UnsupportedOperationException("구현 전");
+        if (quantity <= 0) {
+            throw new IllegalArgumentException("buy quantity must be positive: " + quantity);
+        }
+        if (cleanAmount < 0) {
+            throw new IllegalArgumentException("cleanAmount must not be negative: " + cleanAmount);
+        }
+        return new Holding(Math.addExact(holding.quantity(), quantity),
+                Math.addExact(holding.bookAmount(), cleanAmount));
     }
 
     /**
@@ -21,6 +30,24 @@ public final class MovingAverageCost {
      * @throws IllegalArgumentException quantity ≤ 0, quantity &gt; 보유수량, cleanAmount &lt; 0
      */
     public static SaleResult sell(Holding holding, long quantity, long cleanAmount) {
-        throw new UnsupportedOperationException("구현 전");
+        if (quantity <= 0) {
+            throw new IllegalArgumentException("sell quantity must be positive: " + quantity);
+        }
+        if (quantity > holding.quantity()) {
+            throw new IllegalArgumentException(
+                    "sell quantity " + quantity + " exceeds holding " + holding.quantity());
+        }
+        if (cleanAmount < 0) {
+            throw new IllegalArgumentException("cleanAmount must not be negative: " + cleanAmount);
+        }
+        long bookReduction;
+        if (quantity == holding.quantity()) {
+            bookReduction = holding.bookAmount();
+        } else {
+            BigDecimal numerator = BigDecimal.valueOf(holding.bookAmount()).multiply(BigDecimal.valueOf(quantity));
+            bookReduction = Amounts.floorDivide(numerator, BigDecimal.valueOf(holding.quantity()));
+        }
+        Holding remaining = new Holding(holding.quantity() - quantity, holding.bookAmount() - bookReduction);
+        return new SaleResult(remaining, bookReduction, Math.subtractExact(cleanAmount, bookReduction));
     }
 }

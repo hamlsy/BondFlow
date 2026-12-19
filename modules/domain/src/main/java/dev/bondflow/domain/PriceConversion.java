@@ -17,6 +17,16 @@ public final class PriceConversion {
      * @throws IllegalArgumentException 위 조건을 어기면
      */
     public static long cleanAmount(long quantity, BigDecimal cleanPrice, long faceUnit) {
-        throw new UnsupportedOperationException("구현 전");
+        if (faceUnit <= 0) {
+            throw new IllegalArgumentException("faceUnit must be positive: " + faceUnit);
+        }
+        if (quantity <= 0 || quantity % faceUnit != 0) {
+            throw new IllegalArgumentException("quantity must be a positive multiple of faceUnit: " + quantity);
+        }
+        if (cleanPrice == null || cleanPrice.signum() <= 0) {
+            throw new IllegalArgumentException("cleanPrice must be positive: " + cleanPrice);
+        }
+        BigDecimal numerator = BigDecimal.valueOf(quantity).multiply(cleanPrice);
+        return Amounts.floorDivide(numerator, BigDecimal.valueOf(faceUnit));
     }
 }
