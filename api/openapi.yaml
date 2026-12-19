@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: BondFlow API
-  version: 0.1.0-draft
-  summary: 핵심판 최소 API (1주차 거래·입력 마감, 초안·승인 전)
+  version: 0.2.0-draft
+  summary: 핵심판 최소 API (1주차 거래·입력 마감, 2주차 마감 초안·승인 전)
   description: |
     로컬 전용 API다. 핵심판에는 인증이 없고(Spring Security는 6단계), 입력자·실행자는
     설정 파일의 고정 계정 이름(OPERATOR)으로 채운다. 회원가입과 공개 SQL 콘솔은 없다.
@@ -10,7 +10,7 @@ info:
     - 금액은 원 단위 정수(int64), 수량은 액면금액(원) 정수(int64)다.
     - 날짜는 ISO-8601 날짜(YYYY-MM-DD), 시각은 오프셋 포함 date-time이다.
     - 오류는 RFC 9457 problem+json이고, `code`로 사유를 구분한다.
-    - 2주차 마감 API(/api/close-runs, /api/positions, /api/snapshots, /api/reconciliation)는 별도 승인 후 추가한다.
+    - 마감 API(/api/close-runs)는 2주차 초안이다. 마감과 재시작은 항상 사람이 수동으로 호출한다.
 servers:
   - url: http://localhost:8080
 tags:
@@ -18,6 +18,10 @@ tags:
     description: 거래 등록·조회·취소
   - name: business-days
     description: 업무일 입력 마감 플래그 (ADR-002)
+  - name: close-runs
+    description: 기준별 마감 실행, 재시작, 롤백 (H1, H3)
+  - name: ledger
+    description: 잔고, 스냅샷, 대사
 
 paths:
   /api/trades:
@@ -223,8 +227,270 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
 
+  /api/close-runs:
+    post:
+      tags: [close-runs]
+      operationId: startCloseRun
+      summary: 마감 시작 (항상 사람이 수동으로)
+      description: |
+        (업무일, 기준) 하나의 마감 실행을 만들고 비동기로 시작한다. 응답은 시작 직후 상태다.
+        진행은 GET /api/close-runs/{closeRunId}로 본다.
+
+        시작 조건(위에서부터 검사):
+        1. 업무일이 있고 영업일이다(404, 409 NOT_BUSINESS_DAY).
+        2. 체결 마감은 입력 마감 플래그가 CLOSED여야 한다(409 INTAKE_OPEN).
+           H1 baseline 설정 `close.require-intake-closed=false`이면 이 검사를 건너뛴다.
+        3. 결제 마감 D는 체결 마감 D가 COMPLETED여야 한다(409 EXECUTION_CLOSE_NOT_COMPLETED).
+        4. 같은 기준의 직전 영업일 마감이 COMPLETED여야 한다. 캘린더 첫 영업일은 예외(409 PREVIOUS_DAY_NOT_COMPLETED).
+        5. 그날 그 기준의 상태:
+           - FULL은 NOT_STARTED일 때만(그 밖이면 409 CLOSE_NOT_STARTABLE).
+           - PARTIAL은 PARTIAL일 때만(409 CLOSE_NOT_STARTABLE). portfolioIds는 그날 그 기준에서
+             보류(HELD) 또는 실패(FAILED)로 끝난 포트폴리오여야 한다(422 PORTFOLIO_NOT_PENDING).
+           - FAILED인 날은 restart 또는 rollback으로만 진행한다.
+        6. 업무일 행을 `FOR UPDATE NOWAIT`로 잠그지 못하면 409 CLOSE_ALREADY_RUNNING.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CloseRunRequest' }
+      responses:
+        '202':
+          description: 시작됨. Location에 마감 실행 경로
+          headers:
+            Location:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CloseRun' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: |
+            code: NOT_BUSINESS_DAY, INTAKE_OPEN, EXECUTION_CLOSE_NOT_COMPLETED,
+            PREVIOUS_DAY_NOT_COMPLETED, CLOSE_NOT_STARTABLE, CLOSE_ALREADY_RUNNING
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422':
+          description: 'code: PORTFOLIO_NOT_PENDING'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+    get:
+      tags: [close-runs]
+      operationId: listCloseRuns
+      summary: 마감 실행 목록 (최근 시작 순)
+      parameters:
+        - { name: bizDate, in: query, required: false, schema: { type: string, format: date } }
+        - { name: basis, in: query, required: false, schema: { $ref: '#/components/schemas/Basis' } }
+      responses:
+        '200':
+          description: 마감 실행 목록
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/CloseRun' }
+
+  /api/close-runs/{closeRunId}:
+    get:
+      tags: [close-runs]
+      operationId: getCloseRun
+      summary: 마감 실행 상태
+      parameters:
+        - $ref: '#/components/parameters/CloseRunId'
+      responses:
+        '200':
+          description: 마감 실행
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CloseRun' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/close-runs/{closeRunId}/steps:
+    get:
+      tags: [close-runs]
+      operationId: getCloseRunSteps
+      summary: 마감 단계와 하트비트
+      parameters:
+        - $ref: '#/components/parameters/CloseRunId'
+      responses:
+        '200':
+          description: 마감 단계 (시작 순)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/CloseStep' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/close-runs/{closeRunId}/portfolios:
+    get:
+      tags: [close-runs]
+      operationId: getCloseRunPortfolios
+      summary: 포트폴리오별 결과
+      parameters:
+        - $ref: '#/components/parameters/CloseRunId'
+      responses:
+        '200':
+          description: 포트폴리오별 결과 (portfolioId 순)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ClosePortfolioResult' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/close-runs/{closeRunId}/precheck-errors:
+    get:
+      tags: [close-runs]
+      operationId: getPrecheckErrors
+      summary: 사전점검 오류
+      parameters:
+        - $ref: '#/components/parameters/CloseRunId'
+      responses:
+        '200':
+          description: 사전점검 오류 (portfolioId, tradeId 순)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/PrecheckError' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/close-runs/{closeRunId}/restart:
+    post:
+      tags: [close-runs]
+      operationId: restartCloseRun
+      summary: 실패한 마감 실행을 실패한 단계부터 다시 시작 (수동)
+      description: |
+        상태가 FAILED인 마감 실행만 재시작한다. 같은 마감 실행 ID와 Spring Batch JobExecution 계보를 잇는다.
+        이미 반영된 거래(ACTIVE 반영 행 존재)는 다시 반영하지 않는다.
+      parameters:
+        - $ref: '#/components/parameters/CloseRunId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReasonRequest' }
+      responses:
+        '202':
+          description: 재시작됨
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CloseRun' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: 'code: CLOSE_NOT_FAILED, CLOSE_ALREADY_RUNNING'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+
+  /api/close-runs/{closeRunId}/rollback:
+    post:
+      tags: [close-runs]
+      operationId: rollbackCloseRun
+      summary: 마감 롤백 (업무일, 기준) 단위
+      description: |
+        이 마감 실행의 (업무일, 기준)에 속한 모든 마감 실행을 함께 되돌린다.
+        - 그날 그 기준의 ACTIVE 반영 행을 ROLLED_BACK으로 바꾸고 rolled_back_by에 이 마감 실행 ID를 넣는다.
+        - POSITION을 같은 기준의 직전 영업일 스냅샷으로 복원한다(없으면 빈 잔고). BOND_HOLDING_SUMMARY를 다시 계산한다.
+        - 그날 그 기준의 스냅샷 행을 지운다. 업무일의 그 기준 상태를 NOT_STARTED로 되돌린다.
+          입력 마감 플래그는 CLOSED로 둔다.
+        - 감사에 ROLLBACK과 사유를 남긴다.
+      parameters:
+        - $ref: '#/components/parameters/CloseRunId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RollbackRequest' }
+      responses:
+        '200':
+          description: 롤백됨. 그날 업무일 상태
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BusinessDay' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: |
+            code: NOT_LATEST_CLOSE_RUN(그날 그 기준의 가장 최근 마감 실행이 아님),
+            CLOSE_ALREADY_RUNNING(RUNNING 중),
+            NOTHING_TO_ROLLBACK(그 기준 상태가 NOT_STARTED),
+            SETTLEMENT_CLOSE_EXISTS(체결 D 롤백인데 결제 D가 NOT_STARTED가 아님),
+            LATER_DAY_CLOSED(같은 기준 뒤 날 마감이 NOT_STARTED가 아님)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422':
+          description: 'code: REASON_REQUIRED'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+
+  /api/positions:
+    get:
+      tags: [ledger]
+      operationId: listPositions
+      summary: 현재 잔고 (portfolioId, bondId, basis 순)
+      parameters:
+        - { name: basis, in: query, required: false, schema: { $ref: '#/components/schemas/Basis' } }
+        - { name: portfolioId, in: query, required: false, schema: { type: integer, format: int64 } }
+        - { name: bondId, in: query, required: false, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: 잔고
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Position' }
+
+  /api/snapshots:
+    get:
+      tags: [ledger]
+      operationId: listSnapshots
+      summary: 업무일 마감 스냅샷 (portfolioId, bondId, basis 순)
+      parameters:
+        - { name: date, in: query, required: true, schema: { type: string, format: date } }
+        - { name: basis, in: query, required: false, schema: { $ref: '#/components/schemas/Basis' } }
+        - { name: portfolioId, in: query, required: false, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: 스냅샷
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Snapshot' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/reconciliation:
+    get:
+      tags: [ledger]
+      operationId: getReconciliation
+      summary: 대사 결과 (INV-01, INV-02, INV-03)
+      description: |
+        tests/sql의 대사 SQL을 실행한 결과다. 모든 검사가 0행이면 passed=true다.
+        INV-03(완료된 업무일 스냅샷 = 그날 마감 직후 잔고)은 bizDate가 그 기준의 마지막 COMPLETED 업무일일 때만 검사한다.
+      parameters:
+        - { name: bizDate, in: query, required: true, schema: { type: string, format: date } }
+        - { name: basis, in: query, required: true, schema: { $ref: '#/components/schemas/Basis' } }
+      responses:
+        '200':
+          description: 대사 결과
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Reconciliation' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+
 components:
   parameters:
+    CloseRunId:
+      name: closeRunId
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
     TradeId:
       name: tradeId
       in: path
@@ -370,6 +636,145 @@ components:
         executionCloseStatus: { $ref: '#/components/schemas/CloseStatus' }
         settlementCloseStatus: { $ref: '#/components/schemas/CloseStatus' }
         updatedAt: { type: string, format: date-time }
+
+    Basis:
+      type: string
+      enum: [EXECUTION, SETTLEMENT]
+    CloseScope:
+      type: string
+      enum: [FULL, PARTIAL]
+    CloseRunStatus:
+      type: string
+      enum: [REQUESTED, RUNNING, COMPLETED, PARTIAL, FAILED]
+
+    CloseRunRequest:
+      type: object
+      additionalProperties: false
+      required: [bizDate, basis, scope]
+      properties:
+        bizDate: { type: string, format: date }
+        basis: { $ref: '#/components/schemas/Basis' }
+        scope: { $ref: '#/components/schemas/CloseScope' }
+        portfolioIds:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { type: integer, format: int64 }
+          description: scope=PARTIAL일 때 필수, FULL일 때 금지
+        reason:
+          type: string
+          maxLength: 500
+
+    CloseRun:
+      type: object
+      required: [closeRunId, bizDate, basis, scope, status, requestedBy, processedCount, heldPortfolioCount, logicVersion]
+      properties:
+        closeRunId: { type: integer, format: int64 }
+        bizDate: { type: string, format: date }
+        basis: { $ref: '#/components/schemas/Basis' }
+        scope: { $ref: '#/components/schemas/CloseScope' }
+        status: { $ref: '#/components/schemas/CloseRunStatus' }
+        requestedBy: { type: string }
+        startedAt: { type: [string, 'null'], format: date-time }
+        endedAt: { type: [string, 'null'], format: date-time }
+        processedCount: { type: integer, format: int64, description: 반영한 거래 수 }
+        heldPortfolioCount: { type: integer, description: 보류 또는 실패로 끝난 포트폴리오 수 }
+        stateHash:
+          type: [string, 'null']
+          description: 종료 시점 그 기준 POSITION 전체의 SHA-256(소문자 hex 64자). 실행 중이면 null
+        logicVersion: { type: string }
+        failureReason: { type: [string, 'null'] }
+
+    CloseStep:
+      type: object
+      required: [stepName, status, processedCount, lastHeartbeatAt]
+      properties:
+        stepName:
+          type: string
+          enum: [PRECHECK, POST_TRADES, POST_REDEMPTION, POST_CASHFLOWS, SNAPSHOT]
+        partitionKey: { type: [string, 'null'] }
+        status: { type: string, enum: [RUNNING, COMPLETED, FAILED] }
+        processedCount: { type: integer, format: int64 }
+        lastCommitKey: { type: [string, 'null'] }
+        lastHeartbeatAt: { type: string, format: date-time }
+
+    ClosePortfolioResult:
+      type: object
+      required: [portfolioId, status, precheckErrorCount, processedCount]
+      properties:
+        portfolioId: { type: integer, format: int64 }
+        status: { type: string, enum: [COMPLETED, HELD, FAILED] }
+        holdReason: { type: [string, 'null'] }
+        precheckErrorCount: { type: integer }
+        processedCount: { type: integer, format: int64 }
+        stateHash: { type: [string, 'null'], description: 그 포트폴리오 POSITION의 SHA-256 }
+        finishedAt: { type: [string, 'null'], format: date-time }
+
+    PrecheckError:
+      type: object
+      required: [portfolioId, ruleName, detectedAt]
+      properties:
+        portfolioId: { type: integer, format: int64 }
+        tradeId: { type: [integer, 'null'], format: int64 }
+        ruleName:
+          type: string
+          enum: [SETTLEMENT_BEFORE_TRADE, PRICE_OUT_OF_RANGE, SELL_EXCEEDS_AVAILABLE, BOND_MATURED, EXECUTION_NOT_POSTED]
+        detail: { type: [string, 'null'] }
+        detectedAt: { type: string, format: date-time }
+
+    RollbackRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 500 }
+
+    Position:
+      type: object
+      required: [portfolioId, bondId, basis, quantity, bookAmount]
+      properties:
+        portfolioId: { type: integer, format: int64 }
+        bondId: { type: integer, format: int64 }
+        basis: { $ref: '#/components/schemas/Basis' }
+        quantity: { type: integer, format: int64 }
+        bookAmount: { type: integer, format: int64 }
+        avgAcquiredDate: { type: [string, 'null'], format: date }
+
+    Snapshot:
+      type: object
+      required: [bizDate, portfolioId, bondId, basis, quantity, bookAmount, accruedInterest, closeRunId]
+      properties:
+        bizDate: { type: string, format: date }
+        portfolioId: { type: integer, format: int64 }
+        bondId: { type: integer, format: int64 }
+        basis: { $ref: '#/components/schemas/Basis' }
+        quantity: { type: integer, format: int64 }
+        bookAmount: { type: integer, format: int64 }
+        avgAcquiredDate: { type: [string, 'null'], format: date }
+        accruedInterest: { type: integer, format: int64 }
+        closeRunId: { type: integer, format: int64 }
+
+    Reconciliation:
+      type: object
+      required: [bizDate, basis, passed, stateHash, checks]
+      properties:
+        bizDate: { type: string, format: date }
+        basis: { $ref: '#/components/schemas/Basis' }
+        passed: { type: boolean }
+        stateHash: { type: string, description: 현재 그 기준 POSITION 전체의 SHA-256 }
+        checks:
+          type: array
+          items:
+            type: object
+            required: [id, mismatchCount]
+            properties:
+              id: { type: string, enum: [INV-01, INV-02, INV-03] }
+              skipped: { type: boolean, description: INV-03 검사 조건이 아니면 true }
+              mismatchCount: { type: integer }
+              sample:
+                type: array
+                description: 불일치 행 최대 20개 (컬럼명 → 값)
+                items: { type: object, additionalProperties: true }
 
     Problem:
       type: object

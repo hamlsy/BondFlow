@@ -345,7 +345,7 @@ bondflow/
 
 ### H8. 영업일 캘린더 (사용자 결정)
 
-- 실제 한국 공휴일을 쓴다. 관공서의 공휴일에 관한 규정 기준이며 대체공휴일을 포함한다. 연도별 정적 CSV(`db/seed/holidays/YYYY.csv`)를 저장소에 두고 시드로 BUSINESS_DAY에 적재한다.
+- 실제 한국 공휴일을 쓴다. 관공서의 공휴일에 관한 규정 기준이며 대체공휴일을 포함한다. 연도별 정적 CSV(`db/seed/holidays/YYYY.csv`)를 저장소에 두고 시드로 BUSINESS_DAY에 적재한다. → J1로 변경: classpath CSV 하나를 앱 기동 시 적재.
 - 시장 연말 휴장일(12/31)은 넣지 않는다. 외부 API는 쓰지 않는다.
 - CSV에는 출처와 확인 날짜를 주석으로 남긴다. 범위는 합성 데이터 기간과 채권 만기를 덮는 연도까지다.
 - 이자지급일·만기일이 비영업일이면 지급만 **다음 영업일**로 미룬다. 이자기간과 이표 금액 계산은 원래(미조정) 날짜 기준이다. BOND_COUPON_SCHEDULE은 period_start·period_end를 미조정 날짜로 두고, payment_date만 조정된 날짜로 둔다.
@@ -390,6 +390,74 @@ bondflow/
 - **금지어 목록:** 저장소 밖의 로컬 비공개 파일(`~/.bondflow/denylist.txt`)에 둔다. pre-commit hook이 이 파일을 읽어 검사하고, 파일이 없으면 커밋을 막는다. CI는 GitHub Secret으로 같은 목록을 받아 검사한다. 저장소에는 형식 예시(`docs/conventions/denylist.example.txt`, 실제 단어 없음)만 둔다.
 - **측정 실행:** 측정할 때는 앱도 컨테이너로 돌린다(2 CPU, `-Xmx1g -Xms1g`, GC 로그 `-Xlog:gc*`). 개발은 호스트에서 한다. 실행마다 JVM 옵션, 이미지 태그, 커밋 해시를 측정 기록에 남긴다.
 - **청크 크기:** 기본 1,000건이다. MyBatis 커서 fetchSize도 1,000으로 시작한다. 값을 바꾸는 것은 S07·P07 실험에서만 한다.
+
+## J. 4차 결정 (2026-12-19)
+
+1주차 리뷰 뒤에 받은 결정이다. 앞 절과 다르면 **이 절이 우선한다.**
+
+### J1. 공휴일 CSV 적재 방식 (H8 변경, 사용자 결정)
+
+- 공휴일은 classpath CSV 하나(`modules/app/src/main/resources/calendar/kr-holidays.csv`, 형식 `date,name`)에 둔다. 연도별 시드 파일(`db/seed/holidays/YYYY.csv`)은 만들지 않는다.
+- 앱이 기동할 때 설정 범위(`bondflow.calendar.from`~`to`)의 BUSINESS_DAY 행 중 없는 행만 만든다. 이미 있는 행은 마감 상태를 포함해 바꾸지 않는다.
+- CSV를 고쳐도 이미 만든 행의 영업일 여부는 바뀌지 않는다. 바꾸려면 데이터를 지우고 다시 기동한다(로컬 전용).
+- 범위는 2026-01-01~2027-12-31이다. 3주차 합성 채권 만기가 이를 넘으면 범위와 CSV를 함께 늘린다.
+- H8의 나머지(실제 한국 공휴일, 12/31 제외, 지급일만 다음 영업일 조정)는 그대로다.
+
+### J2. 확인하지 못한 공휴일 (사용자 결정)
+
+- 2027-05-03(노동절 대체공휴일), 2026-07-17·2027-07-17(제헌절), 2027-07-19(제헌절 대체공휴일)는 근거를 확인하지 못했다. CSV에 넣어 두고 머리말에 "확인 필요"로 표시한다.
+- 2026-05-01 노동절은 KASI 2026 페이지에 없지만, 2026-04 공휴일법 개정 보도를 근거로 넣었다.
+- 2주차 테스트는 2026년 1~2월 날짜만 쓰므로 이 날짜들의 영향을 받지 않는다. 확인되면 CSV를 고친다.
+
+### J3. 마감 API 승인 (사용자 결정)
+
+- `api/openapi.yaml` 0.2.0의 마감 API를 승인한다: /api/close-runs(시작·목록·조회·steps·portfolios·precheck-errors·restart·rollback), /api/positions, /api/snapshots, /api/reconciliation.
+- 마감 시작과 재시작은 202로 응답하고 비동기로 돈다. 진행은 GET으로 본다.
+
+### J4. 가중평균 취득일 (사용자 결정)
+
+- 기준일은 체결 기준이면 체결일, 결제 기준이면 결제일이다.
+- 수량 0에서 매수하면 avg_acquired_date = 기준일.
+- 보유 중 추가 매수: 새 날짜 = 기존 날짜 + floor((기준일 − 기존 날짜)의 일수 × 매수 수량 / 매수 후 수량)일.
+- 매도는 날짜를 바꾸지 않는다. 매도 뒤 수량이 0이면 NULL.
+- 계산은 domain 모듈(순수 Java)에 두고 골든 테스트를 먼저 쓴다.
+
+### J5. 이자 컬럼 채우는 시점 (사용자 결정)
+
+- position_day_snapshot.accrued_interest는 2주차에 채운다. 스냅샷 업무일 D의 보유 수량으로 ACT_ACT_ICMA 경과이자를 계산한다.
+  이자기간은 period_start ≤ D < period_end인 행이다. 할인채이거나 해당 행이 없으면 0이다.
+- trade_posting.holding_interest(보유기간 이자, Q4)는 3주차에 골든 테스트를 먼저 쓰고 채운다. 그 전까지 NULL이다.
+
+### J6. 2주차 마감 구현 계약 (메인 세션 결정, 명세 범위 안)
+
+- **잠금 순서(직접 작성):** 거래 등록·취소는 business_day 행을 `FOR UPDATE`로 잠근 뒤 상태를 확인하고 거래를 쓴다.
+  마감 시작과 롤백은 business_day 행을 `FOR UPDATE NOWAIT`로 잠그고, 못 잠그면 409 CLOSE_ALREADY_RUNNING이다.
+  같은 행을 잠그므로 입력 마감 경합(1주차 리뷰 지적 1)이 사라진다.
+- **포트폴리오 격리:** 반영은 포트폴리오 단위로 한다(portfolio_id 순). 한 포트폴리오의 예외는 그 포트폴리오만 FAILED로 만들고 나머지는 계속한다.
+  CHUNK 모드는 포트폴리오 안에서 1,000건마다 커밋한다.
+- **멱등 반영(직접 작성):** 반영 대상은 "그 기준의 ACTIVE 반영 행이 없는 ACTIVE 거래"다. 재시작·부분 재마감은 남은 거래만 반영한다. 최종 방어선은 ACTIVE 행 조건부 유니크 인덱스다.
+- **업무일 상태:** 끝날 때 보류·실패 포트폴리오가 없으면 COMPLETED, 있으면 PARTIAL, Job 수준 예외면 FAILED.
+  부분 재마감으로 남은 포트폴리오가 모두 끝나면 COMPLETED.
+- **사전점검:**
+  - 체결 마감은 SETTLEMENT_BEFORE_TRADE, PRICE_OUT_OF_RANGE(0 < 단가 ≤ face_unit × 2, 설정값), SELL_EXCEEDS_AVAILABLE(I2), BOND_MATURED를 본다.
+  - 결제 마감은 EXECUTION_NOT_POSTED를 본다.
+  - 체결 마감 사전점검이 거래의 accrued_interest와 settlement_amount를 채운다.
+  - 오류가 하나라도 있는 포트폴리오는 HELD이고 그 포트폴리오의 반영을 모두 건너뛴다.
+- **반영 행:** quantity_delta는 매수 +수량, 매도 −수량이다. amount_delta는 장부금액 변동이다(매수 +단가환산금액, 매도 −장부 감소분). realized_pnl은 매도만 채운다.
+- **스냅샷:** COMPLETED 포트폴리오의 그 기준 POSITION 행 전부를 (D, basis)로 저장한다. 부분 재마감은 새로 완료된 포트폴리오만 추가한다.
+- **상태 해시:** B11 형식이다. avg_acquired_date가 NULL이면 빈 문자열을 쓴다. 기준별로 계산한다.
+- **O1 정정 예외:** 체결 마감에서 HELD·FAILED된 포트폴리오는 그날 거래의 취소와 재입력을 입력 마감 플래그가 CLOSED여도 허용한다. 이때 사유는 필수다(422 REASON_REQUIRED).
+- **2주차에서 빈 단계:** POST_REDEMPTION과 POST_CASHFLOWS는 3주차에 채운다. 2주차에는 아무것도 반영하지 않고 COMPLETED로 끝난다.
+- **장애 주입(테스트 전용):** `PostingFaultInjector` 빈(기본 no-op)을 둔다. 테스트가 이 빈을 바꿔 특정 포트폴리오 반영 중 예외를 낸다. 설정 파일 스위치는 두지 않는다.
+
+### J7. 반영 순서 점검 (사용자 결정 2026-12-19)
+
+- 같은 포트폴리오·채권에서 매도가 메꾸는 매수보다 결정적 정렬상 앞서면, I2 공식은 통과해도 반영 도중 잔고가 음수가 된다.
+- 체결 마감 사전점검에서 정렬 순서대로 반영을 모의한다. 아래 둘 중 하나라도 음수가 되는 시점이 있으면 그 매도를 `SELL_EXCEEDS_AVAILABLE`로 보류한다.
+  - 체결 기준 잔고
+  - 결제일별 결제 기준 잔고(결제일 순, 같은 결제일 안에서는 정렬 순)
+- 새 규칙 이름을 만들지 않는다. 규칙 이름을 바꾸면 precheck_error CHECK 제약, 곧 스키마가 바뀌기 때문이다. 대신 detail에 "in posting order"를 적어 I2 위반과 구분한다.
+- 결정적 정렬 규칙(B8)은 바꾸지 않는다.
 
 ## G. 데이터 사전 초안 변경 목록
 
