@@ -29,3 +29,11 @@ tasks.named<ProcessResources>("processResources") {
         into("db/migration")
     }
 }
+
+tasks.named<Test>("test") {
+    testLogging {
+        events("failed", "skipped")
+        showStandardStreams = System.getenv("CI") != null
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+}

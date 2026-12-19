@@ -2,11 +2,15 @@ package dev.bondflow.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Duration;
+
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.oracle.OracleContainer;
@@ -24,7 +28,10 @@ class OracleSmokeTest {
 
     @Container
     @ServiceConnection
-    static OracleContainer oracle = new OracleContainer(ORACLE_IMAGE);
+    static OracleContainer oracle = new OracleContainer(ORACLE_IMAGE)
+            // CI 러너에서 첫 기동이 느릴 수 있어 넉넉히 둔다. 실패 원인은 컨테이너 로그로 본다.
+            .withStartupTimeout(Duration.ofMinutes(10))
+            .withLogConsumer(new Slf4jLogConsumer(LoggerFactory.getLogger("oracle-container")));
 
     @Autowired
     JdbcTemplate jdbc;
