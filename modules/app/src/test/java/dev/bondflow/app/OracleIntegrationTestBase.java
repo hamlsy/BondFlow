@@ -22,7 +22,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.oracle.OracleContainer;
 
 /**
- * 1주차 통합 테스트 공용 베이스.
+ * 통합 테스트 공용 베이스(1주차 + 2주차 마감 도우미).
  *
  * <ul>
  *   <li>Oracle 컨테이너는 JVM 안에서 한 번만 띄운다(static 싱글턴). 클래스가 바뀌어도 Spring 컨텍스트 캐시와 함께 재사용한다.
@@ -91,8 +91,27 @@ abstract class OracleIntegrationTestBase {
     @Autowired
     protected MockMvc mvc;
 
+    /**
+     * Spring Batch 메타 테이블(V3). 테스트 사이에서만 비워 새 DB처럼 만든다. 한 테스트 안의 롤백 → 재마감은 그대로 남으므로
+     * JobInstance 키 충돌은 여전히 테스트가 잡는다. V3가 아직 없는 스키마에서도 돌도록 있는 테이블만 지운다.
+     */
+    private static final List<String> BATCH_DELETE_ORDER = List.of(
+            "BATCH_STEP_EXECUTION_CONTEXT",
+            "BATCH_STEP_EXECUTION",
+            "BATCH_JOB_EXECUTION_CONTEXT",
+            "BATCH_JOB_EXECUTION_PARAMS",
+            "BATCH_JOB_EXECUTION",
+            "BATCH_JOB_INSTANCE");
+
     @BeforeEach
     void resetDatabase() {
+        List<String> existing = jdbc.queryForList("SELECT table_name FROM user_tables WHERE table_name LIKE 'BATCH\\_%' ESCAPE '\\'",
+                String.class);
+        for (String table : BATCH_DELETE_ORDER) {
+            if (existing.contains(table)) {
+                jdbc.update("DELETE FROM " + table);
+            }
+        }
         for (String table : DELETE_ORDER) {
             jdbc.update("DELETE FROM " + table);
         }
@@ -254,6 +273,273 @@ abstract class OracleIntegrationTestBase {
     protected int count(String sql, Object... args) {
         Integer n = jdbc.queryForObject(sql, Integer.class, args);
         return n == null ? 0 : n;
+    }
+
+    // ---- 2주차: 거래·마감 API 도우미 ----
+
+    /** 마감 실행 완료 대기 한도. 시작·재시작은 202 비동기다(J3). */
+    static final Duration CLOSE_RUN_TIMEOUT = Duration.ofSeconds(60);
+    static final String EXECUTION = "EXECUTION";
+    static final String SETTLEMENT = "SETTLEMENT";
+
+    /** 응답에 없는 선택 속성(예: failureReason)은 PathNotFound 대신 null로 읽는다. */
+    static final com.jayway.jsonpath.ParseContext LENIENT_JSON = com.jayway.jsonpath.JsonPath.using(
+            com.jayway.jsonpath.Configuration.defaultConfiguration()
+                    .addOptions(com.jayway.jsonpath.Option.DEFAULT_PATH_LEAF_TO_NULL));
+
+    protected static String tradeRequestJson(String tradeRef, long portfolioId, long bondId, String side,
+                                             String tradeDate, String cycle, long quantity, String cleanPrice,
+                                             String reason) {
+        String reasonField = reason == null ? "" : ",\n  \"reason\": \"" + reason + "\"";
+        return """
+                {
+                  "tradeRef": "%s",
+                  "portfolioId": %d,
+                  "bondId": %d,
+                  "side": "%s",
+                  "tradeDate": "%s",
+                  "settlementCycle": "%s",
+                  "quantity": %d,
+                  "cleanPrice": %s%s
+                }
+                """.formatted(tradeRef, portfolioId, bondId, side, tradeDate, cycle, quantity, cleanPrice, reasonField);
+    }
+
+    protected org.springframework.test.web.servlet.ResultActions postTradeRequest(String json) throws Exception {
+        return mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/trades")
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON).content(json));
+    }
+
+    /** API로 거래를 등록하고 tradeId를 돌려준다(201 기대). */
+    protected long enterTrade(String tradeRef, long portfolioId, long bondId, String side, String tradeDate,
+                              String cycle, long quantity, String cleanPrice) throws Exception {
+        return enterTrade(tradeRequestJson(tradeRef, portfolioId, bondId, side, tradeDate, cycle, quantity,
+                cleanPrice, null));
+    }
+
+    protected long enterTrade(String json) throws Exception {
+        String body = postTradeRequest(json)
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        return ((Number) com.jayway.jsonpath.JsonPath.read(body, "$.tradeId")).longValue();
+    }
+
+    protected org.springframework.test.web.servlet.ResultActions cancelTrade(long tradeId, String reason)
+            throws Exception {
+        var request = org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .post("/api/trades/{tradeId}/cancel", tradeId);
+        if (reason != null) {
+            request.contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                    .content("{\"reason\": \"" + reason + "\"}");
+        }
+        return mvc.perform(request);
+    }
+
+    protected long tradeIdOf(String tradeRef) {
+        return jdbc.queryForObject("SELECT trade_id FROM trade_intake WHERE trade_ref = ?", Long.class, tradeRef);
+    }
+
+    /** 입력 마감 플래그를 API로 닫는다(I1). */
+    protected void closeIntake(String date) throws Exception {
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .post("/api/business-days/{date}/intake:close", date))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+    }
+
+    protected static String closeRunJson(String bizDate, String basis, String scope, long... portfolioIds) {
+        String ids = portfolioIds.length == 0 ? ""
+                : ",\n  \"portfolioIds\": " + java.util.Arrays.toString(portfolioIds);
+        return """
+                {
+                  "bizDate": "%s",
+                  "basis": "%s",
+                  "scope": "%s"%s
+                }
+                """.formatted(bizDate, basis, scope, ids);
+    }
+
+    protected org.springframework.test.web.servlet.ResultActions postCloseRun(String json) throws Exception {
+        return mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/close-runs")
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON).content(json));
+    }
+
+    /** 마감을 시작하고(202 기대) closeRunId를 돌려준다. 끝날 때까지 기다리지 않는다. */
+    protected long startCloseRun(String json) throws Exception {
+        String body = postCloseRun(json)
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isAccepted())
+                .andReturn().getResponse().getContentAsString();
+        return ((Number) com.jayway.jsonpath.JsonPath.read(body, "$.closeRunId")).longValue();
+    }
+
+    /**
+     * GET /api/close-runs/{id}를 status가 REQUESTED·RUNNING이 아닐 때까지 폴링한다(최대 60초).
+     *
+     * @return 마지막 응답 JSON
+     */
+    protected com.jayway.jsonpath.DocumentContext awaitCloseRun(long closeRunId) throws Exception {
+        long deadline = System.nanoTime() + CLOSE_RUN_TIMEOUT.toNanos();
+        String status;
+        com.jayway.jsonpath.DocumentContext doc;
+        do {
+            String body = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                            .get("/api/close-runs/{id}", closeRunId))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                    .andReturn().getResponse().getContentAsString();
+            doc = LENIENT_JSON.parse(body);
+            status = doc.read("$.status");
+            if (!"REQUESTED".equals(status) && !"RUNNING".equals(status)) {
+                return doc;
+            }
+            Thread.sleep(200);
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("마감 실행 " + closeRunId + "이 " + CLOSE_RUN_TIMEOUT + " 안에 끝나지 않음. 마지막 상태: "
+                + status);
+    }
+
+    /** FULL 마감을 시작하고 끝날 때까지 기다린다. */
+    protected com.jayway.jsonpath.DocumentContext runClose(String bizDate, String basis) throws Exception {
+        return awaitCloseRun(startCloseRun(closeRunJson(bizDate, basis, "FULL")));
+    }
+
+    /** PARTIAL 마감을 시작하고 끝날 때까지 기다린다. */
+    protected com.jayway.jsonpath.DocumentContext runPartialClose(String bizDate, String basis, long... portfolioIds)
+            throws Exception {
+        return awaitCloseRun(startCloseRun(closeRunJson(bizDate, basis, "PARTIAL", portfolioIds)));
+    }
+
+    /** FULL 마감이 COMPLETED로 끝나야 하는 경우. closeRunId를 돌려준다. */
+    protected long runCloseExpectCompleted(String bizDate, String basis) throws Exception {
+        com.jayway.jsonpath.DocumentContext run = runClose(bizDate, basis);
+        org.assertj.core.api.Assertions.assertThat((String) run.read("$.status"))
+                .as("마감 %s %s: %s", bizDate, basis, run.jsonString()).isEqualTo("COMPLETED");
+        return ((Number) run.read("$.closeRunId")).longValue();
+    }
+
+    /** 입력 마감 → 체결 마감 FULL(COMPLETED 기대). closeRunId를 돌려준다. */
+    protected long closeExecutionDay(String bizDate) throws Exception {
+        closeIntake(bizDate);
+        return runCloseExpectCompleted(bizDate, EXECUTION);
+    }
+
+    protected org.springframework.test.web.servlet.ResultActions rollback(long closeRunId, String reason)
+            throws Exception {
+        String body = reason == null ? "{}" : "{\"reason\": \"" + reason + "\"}";
+        return mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .post("/api/close-runs/{id}/rollback", closeRunId)
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON).content(body));
+    }
+
+    protected com.jayway.jsonpath.DocumentContext getJson(String path, Object... vars) throws Exception {
+        String body = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path, vars))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        return LENIENT_JSON.parse(body);
+    }
+
+    /** GET /api/reconciliation?bizDate=&basis= */
+    protected com.jayway.jsonpath.DocumentContext reconciliation(String bizDate, String basis) throws Exception {
+        return getJson("/api/reconciliation?bizDate={d}&basis={b}", bizDate, basis);
+    }
+
+    /** 대사 API passed=true이고 INV-01·02의 불일치가 0인지 확인한다. 응답의 stateHash를 돌려준다. */
+    protected String assertReconciliationPassed(String bizDate, String basis) throws Exception {
+        com.jayway.jsonpath.DocumentContext recon = reconciliation(bizDate, basis);
+        org.assertj.core.api.Assertions.assertThat((Boolean) recon.read("$.passed"))
+                .as("대사 %s %s: %s", bizDate, basis, recon.jsonString()).isTrue();
+        List<Number> mismatches = recon.read("$.checks[*].mismatchCount");
+        org.assertj.core.api.Assertions.assertThat(mismatches).as("checks: %s", recon.jsonString())
+                .allMatch(n -> n.longValue() == 0L);
+        return recon.read("$.stateHash");
+    }
+
+    /** 대사 API의 stateHash(그 기준 POSITION 전체). */
+    protected String stateHash(String basis, String bizDate) throws Exception {
+        return reconciliation(bizDate, basis).read("$.stateHash");
+    }
+
+    /** GET /api/close-runs/{id}/portfolios 중 한 포트폴리오의 결과. 없으면 AssertionError. */
+    protected Map<String, Object> portfolioResult(long closeRunId, long portfolioId) throws Exception {
+        List<Map<String, Object>> results = getJson("/api/close-runs/{id}/portfolios", closeRunId).read("$");
+        return results.stream()
+                .filter(r -> ((Number) r.get("portfolioId")).longValue() == portfolioId)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("포트폴리오 결과 없음: " + portfolioId + " in " + results));
+    }
+
+    protected List<Map<String, Object>> precheckErrors(long closeRunId) throws Exception {
+        return getJson("/api/close-runs/{id}/precheck-errors", closeRunId).read("$");
+    }
+
+    /** problem+json 오류 응답의 HTTP 상태와 code를 확인한다. */
+    protected static void assertProblem(org.springframework.test.web.servlet.ResultActions actions, int httpStatus,
+                                        String code) throws Exception {
+        actions.andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().is(httpStatus))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                        .contentTypeCompatibleWith(org.springframework.http.MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                        .value(code));
+    }
+
+    // ---- 2주차: DB 검증 도우미 ----
+
+    protected String executionCloseStatus(String date) {
+        return (String) businessDayRow(date).get("EXECUTION_CLOSE_STATUS");
+    }
+
+    protected String settlementCloseStatus(String date) {
+        return (String) businessDayRow(date).get("SETTLEMENT_CLOSE_STATUS");
+    }
+
+    /** 그 기준 POSITION 행(B11 순서). */
+    protected List<ExpectedStateHash.Row> positions(String basis) {
+        return ExpectedStateHash.positionRows(jdbc, basis);
+    }
+
+    protected List<ExpectedStateHash.Row> positions(String basis, long portfolioId) {
+        return ExpectedStateHash.positionRows(jdbc, basis, portfolioId);
+    }
+
+    protected List<ExpectedStateHash.Row> snapshots(String bizDate, String basis) {
+        return ExpectedStateHash.snapshotRows(jdbc, bizDate, basis);
+    }
+
+    /** 거래 한 건의 그 기준 ACTIVE 반영 행 수. */
+    protected int activePostingCount(long tradeId, String basis) {
+        return count("SELECT COUNT(*) FROM trade_posting WHERE trade_id = ? AND basis = ? AND posting_status = 'ACTIVE'",
+                tradeId, basis);
+    }
+
+    /** 같은 (거래, 기준)에 ACTIVE 반영이 2행 이상인 키 수. 항상 0이어야 한다(INV-04). */
+    protected int duplicateActivePostingKeys() {
+        return count("""
+                SELECT COUNT(*) FROM (
+                    SELECT trade_id, basis FROM trade_posting WHERE posting_status = 'ACTIVE'
+                     GROUP BY trade_id, basis HAVING COUNT(*) > 1)
+                """);
+    }
+
+    /** 거래의 그 기준 ACTIVE 반영 행. 정확히 1행이어야 한다. */
+    protected Map<String, Object> activePosting(String tradeRef, String basis) {
+        return jdbc.queryForMap("""
+                SELECT tp.* FROM trade_posting tp JOIN trade_intake t ON t.trade_id = tp.trade_id
+                 WHERE t.trade_ref = ? AND tp.basis = ? AND tp.posting_status = 'ACTIVE'
+                """, tradeRef, basis);
+    }
+
+    /** 어느 기준이든 수량·장부금액이 음수인 POSITION 행 수(INV-17). */
+    protected int negativePositionCount() {
+        return count("SELECT COUNT(*) FROM position WHERE quantity < 0 OR book_amount < 0");
+    }
+
+    protected long holdingSummary(long bondId, String basis) {
+        List<Long> values = jdbc.queryForList(
+                "SELECT total_quantity FROM bond_holding_summary WHERE bond_id = ? AND basis = ?", Long.class,
+                bondId, basis);
+        return values.isEmpty() ? 0L : values.get(0);
+    }
+
+    protected static long asLong(Map<String, Object> row, String column) {
+        return ((Number) row.get(column)).longValue();
     }
 
     /** 저장소 루트의 tests/sql 파일을 읽는다. Gradle 테스트 작업 디렉터리(modules/app)에서 위로 올라가며 찾는다. */
