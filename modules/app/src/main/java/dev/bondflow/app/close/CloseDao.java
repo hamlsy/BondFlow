@@ -206,8 +206,21 @@ public class CloseDao {
         return n == null ? 0 : n;
     }
 
-    static String truncate(String value, int max) {
-        return value == null || value.length() <= max ? value : value.substring(0, max);
+    /** UTF-8 바이트 수로 자른다. VARCHAR2(n)의 길이 기준이 바이트일 때도 저장이 실패하지 않게 한다. */
+    static String truncate(String value, int maxBytes) {
+        if (value == null) {
+            return null;
+        }
+        int bytes = 0;
+        for (int i = 0; i < value.length(); ) {
+            int cp = value.codePointAt(i);
+            bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+            if (bytes > maxBytes) {
+                return value.substring(0, i);
+            }
+            i += Character.charCount(cp);
+        }
+        return value;
     }
 
     static LocalDateTime toLocal(Timestamp ts) {

@@ -73,6 +73,14 @@ public class CloseJobConfig {
                 .next(snapshotStep)
                 .listener(new JobExecutionListener() {
                     @Override
+                    public void beforeJob(JobExecution jobExecution) {
+                        Long closeRunId = jobExecution.getJobParameters().getLong("closeRunId");
+                        if (closeRunId != null) {
+                            dao.setJobExecutionId(closeRunId, jobExecution.getId());
+                        }
+                    }
+
+                    @Override
                     public void afterJob(JobExecution jobExecution) {
                         Long closeRunId = jobExecution.getJobParameters().getLong("closeRunId");
                         if (closeRunId == null) {
@@ -222,8 +230,11 @@ public class CloseJobConfig {
     }
 
     static List<Long> scope(JobExecution job) {
-        String value = job.getExecutionContext().containsKey(SCOPE_KEY) ? job.getExecutionContext().getString(SCOPE_KEY) : "";
-        List<Long> ids = parseIds(value);
+        if (!job.getExecutionContext().containsKey(SCOPE_KEY)) {
+            // PRECHECK 커밋과 Job 컨텍스트 저장 사이에 중단된 경우. 빈 대상으로 완료 처리하면 스냅샷이 비므로 실패시킨다
+            throw new IllegalStateException("close scope is missing in the job execution context; roll back this close");
+        }
+        List<Long> ids = parseIds(job.getExecutionContext().getString(SCOPE_KEY));
         return ids == null ? List.of() : ids;
     }
 

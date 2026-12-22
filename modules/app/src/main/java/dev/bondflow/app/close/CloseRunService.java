@@ -36,7 +36,7 @@ import dev.bondflow.app.error.ApiException;
  *
  * <p>직접 작성: 잠금 순서와 트랜잭션 경계. 시작·재시작·롤백은 business_day 행을 FOR UPDATE NOWAIT로 잠그고
  * 상태를 확인·변경한 뒤 커밋하고, Job 실행은 커밋 뒤에 비동기로 맡긴다. 거래 등록·취소도 같은 행을 잠그므로
- * 입력 마감과 마감 시작이 엇갈리지 않는다.
+ * 입력 마감과 마감 시작이 엇갈리지 않는다. 시작은 직전 영업일 행도 함께(날짜 오름차순) 잠가 직전 영업일의 롤백과 엇갈리지 않는다.
  */
 @Service
 public class CloseRunService {
@@ -80,6 +80,11 @@ public class CloseRunService {
     private long prepareStart(CloseRunRequest req, List<Long> partial) {
         LocalDate d = req.bizDate();
         Basis basis = req.basis();
+        // 직전 영업일 → 당일 순으로 잠근다. 직전 영업일의 롤백(그 행을 잠금)과 동시에 통과하지 못한다
+        LocalDate previous = dao.previousBusinessDay(d);
+        if (previous != null) {
+            lockNowait(previous);
+        }
         BusinessDay day = lockNowait(d);
         if (!day.businessDay()) {
             throw ApiException.conflict("NOT_BUSINESS_DAY", d + " is not a business day");
@@ -91,7 +96,6 @@ public class CloseRunService {
             throw ApiException.conflict("EXECUTION_CLOSE_NOT_COMPLETED",
                     "execution close is " + day.executionCloseStatus() + " on " + d);
         }
-        LocalDate previous = dao.previousBusinessDay(d);
         if (previous != null && !"COMPLETED".equals(dao.dayStatus(previous, basis))) {
             throw ApiException.conflict("PREVIOUS_DAY_NOT_COMPLETED",
                     basis + " close of previous business day " + previous + " is " + dao.dayStatus(previous, basis));
@@ -131,8 +135,8 @@ public class CloseRunService {
         }
         JobParameters jobParameters = params.toJobParameters();
         try {
-            JobExecution execution = jobOperator.start(closeJob, jobParameters);
-            dao.setJobExecutionId(closeRunId, execution.getId());
+            // job_execution_id는 Job의 beforeJob이 기록한다. 여기서 기록하다 실패하면 도는 Job을 FAILED로 덮어쓰게 된다
+            jobOperator.start(closeJob, jobParameters);
         } catch (Exception e) {
             log.error("close {} launch failed", closeRunId, e);
             failLaunch(closeRunId, "launch failed: " + e);
@@ -146,10 +150,18 @@ public class CloseRunService {
             throw ApiException.validation(List.of(new ApiException.FieldError("reason", "at most 500 chars")));
         }
         CloseRun run = tx.execute(s -> {
+            BusinessDay day = lockNowait(find(closeRunId).bizDate());
+            // 잠금을 얻기 전에 읽은 상태는 다른 재시작·롤백이 바꿨을 수 있으므로 다시 읽는다
             CloseRun r = find(closeRunId);
-            lockNowait(r.bizDate());
             if (!"FAILED".equals(r.status())) {
                 throw ApiException.conflict("CLOSE_NOT_FAILED", "close run " + closeRunId + " is " + r.status());
+            }
+            // 롤백은 마감 실행의 FAILED를 남겨 두므로 업무일 상태와 최신 실행인지도 본다
+            String dayStatus = status(day, r.basis());
+            Long latest = dao.latestRunId(r.bizDate(), r.basis());
+            if (!"FAILED".equals(dayStatus) || latest == null || latest != closeRunId) {
+                throw ApiException.conflict("CLOSE_NOT_FAILED", "close run " + closeRunId + " was superseded: "
+                        + r.basis() + " close on " + r.bizDate() + " is " + dayStatus + ", latest run is " + latest);
             }
             if (r.jobExecutionId() == null) {
                 throw ApiException.conflict("CLOSE_NOT_FAILED", "close run " + closeRunId + " was never launched");
@@ -162,8 +174,7 @@ public class CloseRunService {
         });
         try {
             JobExecution failed = jobRepository.getJobExecution(run.jobExecutionId());
-            JobExecution execution = jobOperator.restart(failed);
-            dao.setJobExecutionId(closeRunId, execution.getId());
+            jobOperator.restart(failed);
         } catch (Exception e) {
             log.error("close {} restart failed", closeRunId, e);
             failLaunch(closeRunId, "restart failed: " + e);

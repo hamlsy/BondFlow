@@ -41,7 +41,8 @@ public class PrecheckService {
 
     private record Trade(long tradeId, long portfolioId, long bondId, String side, LocalDate tradeDate,
                          LocalDate settlementDate, long quantity, BigDecimal cleanPrice, long faceUnit,
-                         LocalDate maturityDate, BigDecimal couponRate, int couponFrequency) {
+                         LocalDate maturityDate, BigDecimal couponRate, int couponFrequency,
+                         boolean executionPosted) {
     }
 
     private record Error(long portfolioId, Long tradeId, String rule, String detail) {
@@ -99,7 +100,10 @@ public class PrecheckService {
     private List<Trade> loadTrades(LocalDate d, Basis basis) {
         return jdbc.query("""
                 SELECT t.trade_id, t.portfolio_id, t.bond_id, t.side, t.trade_date, t.settlement_date, t.quantity,
-                       t.clean_price, b.face_unit, b.maturity_date, b.coupon_rate, b.coupon_frequency
+                       t.clean_price, b.face_unit, b.maturity_date, b.coupon_rate, b.coupon_frequency,
+                       CASE WHEN EXISTS (SELECT 1 FROM trade_posting p WHERE p.trade_id = t.trade_id
+                                            AND p.basis = 'EXECUTION' AND p.posting_status = 'ACTIVE')
+                            THEN 1 ELSE 0 END AS execution_posted
                   FROM trade_intake t JOIN bond_instrument b ON b.bond_id = t.bond_id
                  WHERE t.status = 'ACTIVE' AND t.%s = ?
                  ORDER BY t.portfolio_id, t.bond_id, t.trade_date, t.trade_ref""".formatted(basis.tradeDateColumn()),
@@ -108,7 +112,7 @@ public class PrecheckService {
                         rs.getDate("settlement_date").toLocalDate(), rs.getLong("quantity"),
                         rs.getBigDecimal("clean_price"), rs.getLong("face_unit"),
                         rs.getDate("maturity_date").toLocalDate(), rs.getBigDecimal("coupon_rate"),
-                        rs.getInt("coupon_frequency")),
+                        rs.getInt("coupon_frequency"), rs.getInt("execution_posted") == 1),
                 Date.valueOf(d));
     }
 
@@ -193,11 +197,12 @@ public class PrecheckService {
                     + "AND basis = 'EXECUTION'", rs -> rs.next() ? rs.getLong(1) : 0L, portfolioId, bondId);
             long running = executed == null ? 0 : executed;
             for (Trade t : todays) {
-                if (t.portfolioId() != portfolioId || t.bondId() != bondId) {
+                // 이미 체결 반영된 거래(앞 청크에서 커밋된 뒤 포트폴리오가 실패한 경우)는 체결 잔고에 들어 있다
+                if (t.portfolioId() != portfolioId || t.bondId() != bondId || t.executionPosted()) {
                     continue;
                 }
                 running += "BUY".equals(t.side()) ? t.quantity() : -t.quantity();
-                if (running < 0 && flagged.add(t.tradeId())) {
+                if (running < 0 && "SELL".equals(t.side()) && flagged.add(t.tradeId())) {
                     errors.add(new Error(portfolioId, t.tradeId(), "SELL_EXCEEDS_AVAILABLE",
                             "execution quantity would be " + running + " in posting order"));
                 }
