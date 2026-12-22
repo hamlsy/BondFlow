@@ -74,7 +74,11 @@ public class CloseJobConfig {
                 .listener(new JobExecutionListener() {
                     @Override
                     public void afterJob(JobExecution jobExecution) {
-                        long closeRunId = jobExecution.getJobParameters().getLong("closeRunId");
+                        Long closeRunId = jobExecution.getJobParameters().getLong("closeRunId");
+                        if (closeRunId == null) {
+                            // 마감 API를 거치지 않고 실행된 Job(파라미터 없음). 기록할 마감 실행이 없다
+                            return;
+                        }
                         if (jobExecution.getStatus() == BatchStatus.COMPLETED) {
                             try {
                                 finalizer.complete(closeRunId, scope(jobExecution));

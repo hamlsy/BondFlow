@@ -8,6 +8,13 @@ spring:
     password: ${BONDFLOW_DB_PASSWORD}
   flyway:
     locations: classpath:db/migration
+  batch:
+    job:
+      # 마감은 항상 사람이 API로 시작한다. 기동 시 Job 자동 실행 금지
+      enabled: false
+    jdbc:
+      # 메타데이터 테이블은 Flyway V3가 만든다
+      initialize-schema: never
   jackson:
     deserialization:
       # api/openapi.yaml의 additionalProperties: false
@@ -24,13 +31,6 @@ bondflow:
     to: 2027-12-31
     holidays: classpath:calendar/kr-holidays.csv
 
-  batch:
-    job:
-      # 마감은 항상 사람이 API로 시작한다. 기동 시 Job 자동 실행 금지
-      enabled: false
-    jdbc:
-      # 메타데이터 테이블은 Flyway V3가 만든다
-      initialize-schema: never
 
 mybatis:
   mapper-locations: classpath:mapper/*.xml
