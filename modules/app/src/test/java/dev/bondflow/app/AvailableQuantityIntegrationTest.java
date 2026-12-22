@@ -184,4 +184,26 @@ class AvailableQuantityIntegrationTest extends CloseIntegrationTestBase {
         assertReconciliationPassed(D1, EXECUTION);
         assertNoNegativePositions();
     }
+
+    // 리뷰 차단 6, J7: 오류는 보류 원인인 매도에만 남기고 매수에는 남기지 않는다. 한 거래에 오류 행은 1개
+    @Test
+    @DisplayName("J7: 잔고 0에서 SELL 1,000,000(J6-1S) → BUY 500,000(J6-2B) 순이면 SELL_EXCEEDS_AVAILABLE은 매도 1건뿐, 매수에는 오류 없음")
+    void j7RecordsErrorOnlyOnSell() throws Exception {
+        // I2: 0 + 500,000 − 1,000,000 = −500,000, 정렬 순서 모의: 0 − 1,000,000 = −1,000,000. 둘 다 매도 J6-1S의 위반
+        enterTrade("J6-2B", PORTFOLIO_A, BOND_X, "BUY", D1, "T0", 500_000L, "10000.000");
+        enterTrade("J6-1S", PORTFOLIO_A, BOND_X, "SELL", D1, "T0", 1_000_000L, "10100.000");
+        closeIntake(D1);
+        long runId = ((Number) runClose(D1, EXECUTION).read("$.closeRunId")).longValue();
+
+        assertThat(count("SELECT COUNT(*) FROM precheck_error WHERE close_execution_id = ?", runId)).isEqualTo(1);
+        List<Map<String, Object>> errors = precheckErrors(runId);
+        assertThat(errors).hasSize(1);
+        assertThat(errors.get(0).get("ruleName")).isEqualTo("SELL_EXCEEDS_AVAILABLE");
+        assertThat(((Number) errors.get(0).get("tradeId")).longValue()).isEqualTo(tradeIdOf("J6-1S"));
+        assertThat(count("SELECT COUNT(*) FROM precheck_error WHERE trade_id = ?", tradeIdOf("J6-2B"))).isZero();
+        assertThat(((Number) portfolioResult(runId, PORTFOLIO_A).get("precheckErrorCount")).intValue()).isEqualTo(1);
+        assertThat(portfolioResult(runId, PORTFOLIO_A).get("status")).isEqualTo("HELD");
+        assertThat(count("SELECT COUNT(*) FROM trade_posting")).isZero();
+        assertNoNegativePositions();
+    }
 }
