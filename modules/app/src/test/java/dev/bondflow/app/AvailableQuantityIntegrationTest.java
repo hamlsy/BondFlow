@@ -153,4 +153,35 @@ class AvailableQuantityIntegrationTest extends CloseIntegrationTestBase {
         assertThat(positions(EXECUTION)).isEmpty();
         assertNoNegativePositions();
     }
+
+    // J7 (반영 순서 점검): I2 공식은 통과하지만 정렬 순서대로 반영하면 체결 기준 잔고가 음수가 되는 매도
+    @Test
+    @DisplayName("J7: 같은 날 매도(J7-1S)가 메꾸는 매수(J7-2B)보다 정렬상 앞서면 I2는 통과해도 SELL_EXCEEDS_AVAILABLE(detail에 in posting order), A 보류·반영 0, B는 반영")
+    void sellBeforeCoveringBuyInPostingOrderIsHeld() throws Exception {
+        // I2: 예상 결제잔고(D1) = 0 + 10,000,000 − 10,000,000 = 0 → 통과. 정렬 순서 반영: 체결 잔고 0 − 10,000,000 = −10,000,000 → 보류
+        enterTrade("J7-2B", PORTFOLIO_A, BOND_X, "BUY", D1, "T0", 10_000_000L, "10000.000");
+        enterTrade("J7-1S", PORTFOLIO_A, BOND_X, "SELL", D1, "T0", 10_000_000L, "10100.000");
+        enterTrade("J7-B9", PORTFOLIO_B, BOND_Y, "BUY", D1, "T0", 5_000_000L, "10000.000");
+        closeIntake(D1);
+        DocumentContext run = runClose(D1, EXECUTION);
+        long runId = ((Number) run.read("$.closeRunId")).longValue();
+
+        assertThat((String) run.read("$.status")).isEqualTo("PARTIAL");
+        assertThat(((Number) run.read("$.heldPortfolioCount")).intValue()).isEqualTo(1);
+        assertThat(portfolioResult(runId, PORTFOLIO_A).get("status")).isEqualTo("HELD");
+        List<Map<String, Object>> errors = precheckErrors(runId);
+        assertThat(errors).hasSize(1);
+        assertThat(errors.get(0).get("ruleName")).isEqualTo("SELL_EXCEEDS_AVAILABLE");
+        assertThat(((Number) errors.get(0).get("tradeId")).longValue()).isEqualTo(tradeIdOf("J7-1S"));
+        assertThat(((Number) errors.get(0).get("portfolioId")).longValue()).isEqualTo(PORTFOLIO_A);
+        assertThat((String) errors.get(0).get("detail")).contains("in posting order");
+
+        assertThat(activePostingCount(tradeIdOf("J7-1S"), EXECUTION)).isZero();
+        assertThat(activePostingCount(tradeIdOf("J7-2B"), EXECUTION)).isZero();
+        assertThat(positions(EXECUTION, PORTFOLIO_A)).isEmpty();
+        assertThat(positions(EXECUTION)).containsExactly(
+                Row.of(PORTFOLIO_B, BOND_Y, EXECUTION, 5_000_000L, 5_000_000L, "2026-01-02"));
+        assertReconciliationPassed(D1, EXECUTION);
+        assertNoNegativePositions();
+    }
 }

@@ -65,7 +65,7 @@ class CloseRunFlowIntegrationTest extends CloseIntegrationTestBase {
         assertThat(count("SELECT COUNT(*) FROM trade_posting WHERE basis = 'SETTLEMENT'")).isZero();
         assertPosting("N-A1", EXECUTION, runId, 30_000_000L, 30_150_000L, null);
         assertPosting("N-A2", EXECUTION, runId, 20_000_000L, 19_753_086L, null);
-        assertPosting("N-A3", EXECUTION, runId, -7_000_000L, -7_063_922L, 6_078L);
+        assertPosting("N-A3", EXECUTION, runId, -7_000_000L, -6_986_432L, 83_568L);
         assertPosting("N-B1", EXECUTION, runId, 5_000_000L, 5_000_000L, null);
         assertPosting("N-B2", EXECUTION, runId, 10_000_000L, 10_150_000L, null);
 
@@ -81,14 +81,14 @@ class CloseRunFlowIntegrationTest extends CloseIntegrationTestBase {
         // 스냅샷 (J6: 그 기준 POSITION 전부, J5: 경과이자)
         assertThat(snapshots(D1, EXECUTION)).containsExactlyElementsOf(flowExecutionRows());
         assertThat(snapshotApi(D1, EXECUTION)).containsExactly(
-                snapshotLine(PORTFOLIO_A, BOND_X, EXECUTION, 43_000_000L, 43_392_664L, "2026-01-02", 453_162L, runId),
+                snapshotLine(PORTFOLIO_A, BOND_X, EXECUTION, 43_000_000L, 42_916_654L, "2026-01-02", 453_162L, runId),
                 snapshotLine(PORTFOLIO_B, BOND_X, EXECUTION, 10_000_000L, 10_150_000L, "2026-01-02", 105_386L, runId),
                 snapshotLine(PORTFOLIO_B, BOND_Y, EXECUTION, 5_000_000L, 5_000_000L, "2026-01-02", 9_478L, runId));
 
         // 잔고 API
         List<Map<String, Object>> apiPositions = getJson("/api/positions?basis={b}", EXECUTION).read("$");
         assertThat(apiPositions).extracting(CloseRunFlowIntegrationTest::positionLine).containsExactly(
-                "9200001|9300001|EXECUTION|43000000|43392664|2026-01-02",
+                "9200001|9300001|EXECUTION|43000000|42916654|2026-01-02",
                 "9200002|9300001|EXECUTION|10000000|10150000|2026-01-02",
                 "9200002|9300002|EXECUTION|5000000|5000000|2026-01-02");
 
@@ -170,7 +170,7 @@ class CloseRunFlowIntegrationTest extends CloseIntegrationTestBase {
         assertThat(((Number) getJson("/api/close-runs/{id}", execD2).read("$.processedCount")).longValue()).isZero();
         assertThat(positions(EXECUTION)).containsExactlyElementsOf(flowExecutionRows());
         assertThat(snapshotApi(D2, EXECUTION)).containsExactly(
-                snapshotLine(PORTFOLIO_A, BOND_X, EXECUTION, 43_000_000L, 43_392_664L, "2026-01-02", 465_635L, execD2),
+                snapshotLine(PORTFOLIO_A, BOND_X, EXECUTION, 43_000_000L, 42_916_654L, "2026-01-02", 465_635L, execD2),
                 snapshotLine(PORTFOLIO_B, BOND_X, EXECUTION, 10_000_000L, 10_150_000L, "2026-01-02", 108_287L, execD2),
                 snapshotLine(PORTFOLIO_B, BOND_Y, EXECUTION, 5_000_000L, 5_000_000L, "2026-01-02", 10_714L, execD2));
 

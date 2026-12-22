@@ -25,8 +25,8 @@ class StateHashFormatTest {
     @Test
     @DisplayName("행 문자열: portfolio|bond|basis|quantity|book|YYYY-MM-DD + LF, 취득일 NULL은 빈 문자열")
     void lineFormat() {
-        assertThat(Row.of(A, X, "EXECUTION", 43_000_000L, 43_392_664L, "2026-01-02").line())
-                .isEqualTo("9200001|9300001|EXECUTION|43000000|43392664|2026-01-02\n");
+        assertThat(Row.of(A, X, "EXECUTION", 43_000_000L, 42_916_654L, "2026-01-02").line())
+                .isEqualTo("9200001|9300001|EXECUTION|43000000|42916654|2026-01-02\n");
         assertThat(Row.of(A, X, "EXECUTION", 0L, 0L, null).line())
                 .isEqualTo("9200001|9300001|EXECUTION|0|0|\n");
     }
@@ -41,10 +41,10 @@ class StateHashFormatTest {
     @DisplayName("H-EXEC-0102: S-FLOW-01 체결 마감 2026-01-02 뒤 EXECUTION 잔고 3행의 해시 = sha256sum 값")
     void flowExecutionHash() {
         assertThat(ExpectedStateHash.of(
-                Row.of(A, X, "EXECUTION", 43_000_000L, 43_392_664L, "2026-01-02"),
+                Row.of(A, X, "EXECUTION", 43_000_000L, 42_916_654L, "2026-01-02"),
                 Row.of(B, X, "EXECUTION", 10_000_000L, 10_150_000L, "2026-01-02"),
                 Row.of(B, Y, "EXECUTION", 5_000_000L, 5_000_000L, "2026-01-02")))
-                .isEqualTo("f025089fc22d54090308bac6bb6c4d3403a160d96249b32060c0cb5a900fb8d2");
+                .isEqualTo("bf5fb8920ab0d7c50d9c5c68e59bc39c68aaec80a7aef20fba7ac5587951a26d");
     }
 
     @Test
@@ -52,9 +52,9 @@ class StateHashFormatTest {
     void orderIndependent() {
         assertThat(ExpectedStateHash.of(
                 Row.of(B, Y, "EXECUTION", 5_000_000L, 5_000_000L, "2026-01-02"),
-                Row.of(A, X, "EXECUTION", 43_000_000L, 43_392_664L, "2026-01-02"),
+                Row.of(A, X, "EXECUTION", 43_000_000L, 42_916_654L, "2026-01-02"),
                 Row.of(B, X, "EXECUTION", 10_000_000L, 10_150_000L, "2026-01-02")))
-                .isEqualTo("f025089fc22d54090308bac6bb6c4d3403a160d96249b32060c0cb5a900fb8d2");
+                .isEqualTo("bf5fb8920ab0d7c50d9c5c68e59bc39c68aaec80a7aef20fba7ac5587951a26d");
     }
 
     @Test

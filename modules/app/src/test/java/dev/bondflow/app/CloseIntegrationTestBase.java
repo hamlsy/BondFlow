@@ -40,7 +40,7 @@ abstract class CloseIntegrationTestBase extends OracleIntegrationTestBase {
     /** S-FLOW-01 체결 마감 D1 뒤 EXECUTION 잔고. */
     static List<Row> flowExecutionRows() {
         return List.of(
-                Row.of(PORTFOLIO_A, BOND_X, EXECUTION, 43_000_000L, 43_392_664L, "2026-01-02"),
+                Row.of(PORTFOLIO_A, BOND_X, EXECUTION, 43_000_000L, 42_916_654L, "2026-01-02"),
                 Row.of(PORTFOLIO_B, BOND_X, EXECUTION, 10_000_000L, 10_150_000L, "2026-01-02"),
                 Row.of(PORTFOLIO_B, BOND_Y, EXECUTION, 5_000_000L, 5_000_000L, "2026-01-02"));
     }
@@ -61,7 +61,7 @@ abstract class CloseIntegrationTestBase extends OracleIntegrationTestBase {
     }
 
     /** sha256sum으로 따로 구한 값(golden-cases.md H-EXEC-0102). */
-    static final String H_EXEC_0102 = "f025089fc22d54090308bac6bb6c4d3403a160d96249b32060c0cb5a900fb8d2";
+    static final String H_EXEC_0102 = "bf5fb8920ab0d7c50d9c5c68e59bc39c68aaec80a7aef20fba7ac5587951a26d";
     static final String H_SETL_0102 = "37854ee38298f9640cf53f0380494401c32b1ba8d60092be58a2fefb92b270a4";
     static final String H_SETL_0105 = "ce3d1b8f1fb1e1786ef6dc8c54376f483716b7804a0aa6c12a9a85a94bc21563";
     static final String H_B_EXEC = "d675abef7b67db6cc790216fbee2db73a256403f7009295fe14c3cba6353d930";
