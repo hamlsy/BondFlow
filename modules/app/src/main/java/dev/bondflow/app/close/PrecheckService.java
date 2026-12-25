@@ -61,12 +61,13 @@ public class PrecheckService {
 
         List<Trade> trades = loadTrades(d, basis).stream().filter(t -> scopeSet.contains(t.portfolioId())).toList();
         List<Error> errors = new ArrayList<>();
-        Map<Long, String> overflowed = new TreeMap<>();
+        Map<Long, String> unpostable = new TreeMap<>();
         if (basis == Basis.EXECUTION) {
             for (Trade t : trades) {
                 checkExecution(t, errors);
-                if (!fillAmounts(t)) {
-                    overflowed.putIfAbsent(t.portfolioId(), "AMOUNT_OVERFLOW: trade " + t.tradeId());
+                String failure = fillAmounts(t);
+                if (failure != null) {
+                    unpostable.putIfAbsent(t.portfolioId(), failure + ": trade " + t.tradeId());
                 }
             }
             checkAvailable(d, trades, errors);
@@ -94,8 +95,8 @@ public class PrecheckService {
             String reason = String.join(",", new TreeSet<>(list.stream().map(Error::rule).toList()));
             dao.insertPortfolioResult(run.closeRunId(), pid, "HELD", reason, list.size(), 0, null);
         });
-        // 금액이 컬럼 범위를 넘으면 그 포트폴리오만 실패시킨다(K6). 규칙 위반으로 이미 보류된 포트폴리오는 HELD로 둔다
-        overflowed.forEach((pid, reason) -> {
+        // 금액을 계산하거나 저장할 수 없는 거래가 있으면 그 포트폴리오만 실패시킨다(K6, K7). 규칙 위반으로 이미 보류된 포트폴리오는 HELD로 둔다
+        unpostable.forEach((pid, reason) -> {
             if (!byPortfolio.containsKey(pid)) {
                 dao.insertPortfolioResult(run.closeRunId(), pid, "FAILED", reason, 0, 0, null);
             }
@@ -149,10 +150,14 @@ public class PrecheckService {
         }
     }
 
-    /** 경과이자 = 결제일이 속한 이자기간(period_start ≤ 결제일 < period_end)의 ACT_ACT_ICMA. 할인채는 0. 금액이 NUMBER(18,0)을 넘으면 false. */
-    private boolean fillAmounts(Trade t) {
+    /**
+     * 경과이자 = 결제일이 속한 이자기간(period_start ≤ 결제일 < period_end)의 ACT_ACT_ICMA. 할인채는 0.
+     *
+     * @return 반영할 수 없는 거래면 사유(AMOUNT_OVERFLOW, COUPON_PERIOD_MISSING), 정상이면 null
+     */
+    private String fillAmounts(Trade t) {
         if (t.cleanPrice().signum() <= 0) {
-            return true; // PRICE_OUT_OF_RANGE로 보류된다
+            return null; // PRICE_OUT_OF_RANGE로 보류된다
         }
         long clean;
         Long accrued;
@@ -160,14 +165,14 @@ public class PrecheckService {
             clean = PriceConversion.cleanAmount(t.quantity(), t.cleanPrice(), t.faceUnit());
             accrued = accrued(t.bondId(), t.quantity(), t.couponRate(), t.couponFrequency(), t.settlementDate());
             if (clean > MAX_AMOUNT || (accrued != null && Math.addExact(clean, accrued) > MAX_AMOUNT)) {
-                return false;
+                return "AMOUNT_OVERFLOW";
             }
         } catch (ArithmeticException e) {
-            return false;
+            return "AMOUNT_OVERFLOW";
         }
         jdbc.update("UPDATE trade_intake SET accrued_interest = ?, settlement_amount = ? WHERE trade_id = ?",
                 accrued, accrued == null ? null : clean + accrued, t.tradeId());
-        return true;
+        return accrued == null ? "COUPON_PERIOD_MISSING" : null;
     }
 
     /** 기간을 못 찾으면 null(할인채는 0). */
