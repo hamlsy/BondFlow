@@ -43,7 +43,7 @@ jobs:
       - name: Test summary
         if: always()
         run: |
-          for f in modules/*/build/test-results/test/*.xml; do
+          for f in modules/*/build/test-results/test/*.xml tools/*/build/test-results/test/*.xml; do
             [ -f "$f" ] || continue
             name=$(basename "$f" .xml | sed "s/^TEST-//")
             counts=$(grep -o -m1 "tests=\"[0-9]*\" skipped=\"[0-9]*\" failures=\"[0-9]*\" errors=\"[0-9]*\"" "$f")
@@ -58,3 +58,5 @@ jobs:
           path: |
             modules/*/build/reports/tests/
             modules/*/build/test-results/test/
+            tools/*/build/reports/tests/
+            tools/*/build/test-results/test/

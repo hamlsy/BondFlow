@@ -17,6 +17,7 @@ dependencies {
     implementation(libs.mybatis.spring.boot.starter)
     runtimeOnly("com.oracle.database.jdbc:ojdbc11")
 
+    testImplementation(project(":tools:seed"))
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.springframework.boot:spring-boot-starter-webmvc-test")
     testImplementation("org.springframework.boot:spring-boot-testcontainers")
