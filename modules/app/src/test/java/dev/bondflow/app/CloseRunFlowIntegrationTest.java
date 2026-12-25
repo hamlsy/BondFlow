@@ -135,7 +135,8 @@ class CloseRunFlowIntegrationTest extends CloseIntegrationTestBase {
 
         assertThat(count("SELECT COUNT(*) FROM trade_posting WHERE basis = 'SETTLEMENT'")).isEqualTo(3);
         assertPosting("N-A1", SETTLEMENT, runId, 30_000_000L, 30_150_000L, null);
-        assertPosting("N-A3", SETTLEMENT, runId, -7_000_000L, -7_035_000L, 35_000L);
+        // K3: 결제일 01-02 − max(X seq2 시작 2025-09-15, 직전 결제 취득일 01-02) = 0일 → 0 (golden-cases S-FLOW-01)
+        assertPosting("N-A3", SETTLEMENT, runId, -7_000_000L, -7_035_000L, 35_000L, 0L);
         assertPosting("N-B2", SETTLEMENT, runId, 10_000_000L, 10_150_000L, null);
         assertThat(activePostingCount(tradeIdOf("N-A2"), SETTLEMENT)).isZero();
         assertThat(activePostingCount(tradeIdOf("N-B1"), SETTLEMENT)).isZero();
@@ -149,7 +150,7 @@ class CloseRunFlowIntegrationTest extends CloseIntegrationTestBase {
                 snapshotLine(PORTFOLIO_A, BOND_X, SETTLEMENT, 23_000_000L, 23_115_000L, "2026-01-02", 242_389L, runId),
                 snapshotLine(PORTFOLIO_B, BOND_X, SETTLEMENT, 10_000_000L, 10_150_000L, "2026-01-02", 105_386L, runId));
 
-        // H1 결제 기준: PRECHECK → POST_TRADES → POST_CASHFLOWS → SNAPSHOT (2주차 POST_CASHFLOWS는 빈 단계)
+        // H1 결제 기준: PRECHECK → POST_TRADES → POST_CASHFLOWS → SNAPSHOT (X·Y 지급일이 D1이 아니라 현금흐름 0행)
         assertSteps(runId, "PRECHECK", "POST_TRADES", "POST_CASHFLOWS", "SNAPSHOT");
         assertThat(count("SELECT COUNT(*) FROM cashflow_posting")).isZero();
 
@@ -201,8 +202,15 @@ class CloseRunFlowIntegrationTest extends CloseIntegrationTestBase {
 
     // ---------------- 도우미 ----------------
 
+    /** 매수와 체결 기준 매도: holding_interest NULL(K3). */
     private void assertPosting(String tradeRef, String basis, long closeRunId, long quantityDelta, long amountDelta,
                                Long realizedPnl) {
+        assertPosting(tradeRef, basis, closeRunId, quantityDelta, amountDelta, realizedPnl, null);
+    }
+
+    /** 결제 기준 매도는 holding_interest 기대값을 받는다(K3). */
+    private void assertPosting(String tradeRef, String basis, long closeRunId, long quantityDelta, long amountDelta,
+                               Long realizedPnl, Long holdingInterest) {
         Map<String, Object> p = activePosting(tradeRef, basis);
         assertThat(asLong(p, "QUANTITY_DELTA")).as("%s %s quantity_delta", tradeRef, basis).isEqualTo(quantityDelta);
         assertThat(asLong(p, "AMOUNT_DELTA")).as("%s %s amount_delta", tradeRef, basis).isEqualTo(amountDelta);
@@ -214,8 +222,13 @@ class CloseRunFlowIntegrationTest extends CloseIntegrationTestBase {
         assertThat(asLong(p, "CLOSE_EXECUTION_ID")).isEqualTo(closeRunId);
         assertThat(p.get("POSTING_KIND")).isEqualTo("NORMAL");
         assertThat(p.get("ROLLED_BACK_BY")).isNull();
-        // J5: 보유기간 이자는 3주차까지 NULL
-        assertThat(p.get("HOLDING_INTEREST")).isNull();
+        // K3: 결제 기준 매도만 값, 매수·체결 기준은 NULL
+        if (holdingInterest == null) {
+            assertThat(p.get("HOLDING_INTEREST")).as("%s %s holding_interest", tradeRef, basis).isNull();
+        } else {
+            assertThat(asLong(p, "HOLDING_INTEREST")).as("%s %s holding_interest", tradeRef, basis)
+                    .isEqualTo(holdingInterest);
+        }
     }
 
     private void assertTradeAmounts(String tradeRef, long accruedInterest, long settlementAmount) throws Exception {

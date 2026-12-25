@@ -84,6 +84,20 @@ abstract class CashflowIntegrationTestBase extends CloseIntegrationTestBase {
                 + rs.getLong(9) + "|" + rs.getLong(10) + "|" + rs.getLong(11) + "|" + rs.getString(12));
     }
 
+    /** 스냅샷 경과이자(J5). 형식: portfolio|bond|quantity|accrued_interest, 결정적 정렬. */
+    protected List<String> snapshotAccrued(String date, String basis) {
+        return jdbc.query("""
+                SELECT portfolio_id, bond_id, quantity, accrued_interest FROM position_day_snapshot
+                 WHERE biz_date = TO_DATE(?, 'YYYY-MM-DD') AND basis = ?
+                 ORDER BY portfolio_id, bond_id
+                """, (rs, i) -> rs.getLong(1) + "|" + rs.getLong(2) + "|" + rs.getLong(3) + "|" + rs.getLong(4),
+                date, basis);
+    }
+
+    static String accrued(long portfolio, long bond, long quantity, long accrued) {
+        return portfolio + "|" + bond + "|" + quantity + "|" + accrued;
+    }
+
     static String coupon(long portfolio, long bond, int seq, String payment, long base, long amount) {
         return portfolio + "|" + bond + "|" + seq + "|COUPON|SETTLEMENT|" + payment + "|" + base + "|" + amount
                 + "|0|0|0|null";

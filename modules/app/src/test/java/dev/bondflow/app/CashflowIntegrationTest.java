@@ -41,6 +41,16 @@ class CashflowIntegrationTest extends CashflowIntegrationTestBase {
         assertThat(activeCashflows()).isEmpty();
         assertReconciliationPassed(D1, EXECUTION);
         assertReconciliationPassed(D1, SETTLEMENT);
+        // J5 스냅샷 경과이자 D1: F seq4(07-04~01-04, 184일) 182일, C seq1(07-06~01-06, 184일) 180일, 할인채 0
+        assertThat(snapshotAccrued(D1, EXECUTION)).containsExactly(
+                accrued(PORTFOLIO_A, BOND_C, 20_000_000L, 293_478L),
+                accrued(PORTFOLIO_A, BOND_F, 10_000_000L, 197_826L),
+                accrued(PORTFOLIO_B, BOND_C, 10_000_000L, 146_739L),
+                accrued(PORTFOLIO_B, BOND_Z, 5_000_000L, 0L));
+        assertThat(snapshotAccrued(D1, SETTLEMENT)).containsExactly(
+                accrued(PORTFOLIO_A, BOND_C, 20_000_000L, 293_478L),
+                accrued(PORTFOLIO_A, BOND_F, 10_000_000L, 197_826L),
+                accrued(PORTFOLIO_B, BOND_Z, 5_000_000L, 0L));
 
         // ---- D2 (2026-01-05): F 지급일. CF-5 A가 C 5,000,000 T0 매도
         enterTrade("CF-5", PORTFOLIO_A, BOND_C, "SELL", D2, "T0", 5_000_000L, "10020.000");
@@ -72,6 +82,17 @@ class CashflowIntegrationTest extends CashflowIntegrationTestBase {
                 Row.of(PORTFOLIO_B, BOND_Z, SETTLEMENT, 5_000_000L, 4_950_000L, "2026-01-02"));
         assertThat(holdingSummary(BOND_F, SETTLEMENT)).isZero();
         assertReconciliationPassed(D2, SETTLEMENT);
+        // J5 D2(01-05): C seq1 183일. F는 수량 0이고 01-05가 속한 기간도 없음(seq4 끝 01-04) → 0
+        assertThat(snapshotAccrued(D2, EXECUTION)).containsExactly(
+                accrued(PORTFOLIO_A, BOND_C, 15_000_000L, 223_777L),
+                accrued(PORTFOLIO_A, BOND_F, 0L, 0L),
+                accrued(PORTFOLIO_B, BOND_C, 10_000_000L, 149_184L),
+                accrued(PORTFOLIO_B, BOND_Z, 5_000_000L, 0L));
+        assertThat(snapshotAccrued(D2, SETTLEMENT)).containsExactly(
+                accrued(PORTFOLIO_A, BOND_C, 15_000_000L, 223_777L),
+                accrued(PORTFOLIO_A, BOND_F, 0L, 0L),
+                accrued(PORTFOLIO_B, BOND_C, 10_000_000L, 149_184L),
+                accrued(PORTFOLIO_B, BOND_Z, 5_000_000L, 0L));
 
         // ---- D3 (2026-01-06): C 이표일, Z 만기. 지급일 당일 A 매도·B 매수 (이표 기준수량에 들어가지 않음)
         enterTrade("CF-8", PORTFOLIO_B, BOND_C, "BUY", D3, "T0", 5_000_000L, "10000.000");
@@ -106,6 +127,14 @@ class CashflowIntegrationTest extends CashflowIntegrationTestBase {
         assertThat(positions(SETTLEMENT)).containsExactlyElementsOf(settleRows);
         assertThat(snapshots(D3, EXECUTION)).containsExactlyElementsOf(execRows);
         assertThat(snapshots(D3, SETTLEMENT)).containsExactlyElementsOf(settleRows);
+        // J5 D3(01-06 = C 지급일): 지급일 당일은 새 기간 seq2(01-06~)에 속해 0일 → 0. F·Z는 수량 0
+        for (String basis : List.of(EXECUTION, SETTLEMENT)) {
+            assertThat(snapshotAccrued(D3, basis)).as(basis).containsExactly(
+                    accrued(PORTFOLIO_A, BOND_C, 10_000_000L, 0L),
+                    accrued(PORTFOLIO_A, BOND_F, 0L, 0L),
+                    accrued(PORTFOLIO_B, BOND_C, 15_000_000L, 0L),
+                    accrued(PORTFOLIO_B, BOND_Z, 0L, 0L));
+        }
         assertThat(holdingSummary(BOND_C, EXECUTION)).isEqualTo(25_000_000L);
         assertThat(holdingSummary(BOND_C, SETTLEMENT)).isEqualTo(25_000_000L);
         assertThat(holdingSummary(BOND_Z, EXECUTION)).isZero();
