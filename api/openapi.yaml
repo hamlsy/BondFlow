@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: BondFlow API
-  version: 0.2.0-draft
-  summary: 핵심판 최소 API (1주차 거래·입력 마감, 2주차 마감 초안·승인 전)
+  version: 0.2.1
+  summary: 핵심판 최소 API (1주차 거래·입력 마감, 2주차 마감)
   description: |
     로컬 전용 API다. 핵심판에는 인증이 없고(Spring Security는 6단계), 입력자·실행자는
     설정 파일의 고정 계정 이름(OPERATOR)으로 채운다. 회원가입과 공개 SQL 콘솔은 없다.
@@ -10,7 +10,7 @@ info:
     - 금액은 원 단위 정수(int64), 수량은 액면금액(원) 정수(int64)다.
     - 날짜는 ISO-8601 날짜(YYYY-MM-DD), 시각은 오프셋 포함 date-time이다.
     - 오류는 RFC 9457 problem+json이고, `code`로 사유를 구분한다.
-    - 마감 API(/api/close-runs)는 2주차 초안이다. 마감과 재시작은 항상 사람이 수동으로 호출한다.
+    - 마감과 재시작은 항상 사람이 수동으로 호출한다.
 servers:
   - url: http://localhost:8080
 tags:
@@ -143,6 +143,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Trade' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
           description: |
@@ -236,7 +237,9 @@ paths:
         (업무일, 기준) 하나의 마감 실행을 만들고 비동기로 시작한다. 응답은 시작 직후 상태다.
         진행은 GET /api/close-runs/{closeRunId}로 본다.
 
-        시작 조건(위에서부터 검사):
+        직전 영업일 행과 당일 업무일 행을 `FOR UPDATE NOWAIT`로 먼저 잠근다. 못 잠그면 409 CLOSE_ALREADY_RUNNING.
+
+        그다음 시작 조건(위에서부터 검사):
         1. 업무일이 있고 영업일이다(404, 409 NOT_BUSINESS_DAY).
         2. 체결 마감은 입력 마감 플래그가 CLOSED여야 한다(409 INTAKE_OPEN).
            H1 baseline 설정 `close.require-intake-closed=false`이면 이 검사를 건너뛴다.
@@ -247,7 +250,6 @@ paths:
            - PARTIAL은 PARTIAL일 때만(409 CLOSE_NOT_STARTABLE). portfolioIds는 그날 그 기준에서
              보류(HELD) 또는 실패(FAILED)로 끝난 포트폴리오여야 한다(422 PORTFOLIO_NOT_PENDING).
            - FAILED인 날은 restart 또는 rollback으로만 진행한다.
-        6. 업무일 행을 `FOR UPDATE NOWAIT`로 잠그지 못하면 409 CLOSE_ALREADY_RUNNING.
       requestBody:
         required: true
         content:
@@ -291,6 +293,7 @@ paths:
               schema:
                 type: array
                 items: { $ref: '#/components/schemas/CloseRun' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
 
   /api/close-runs/{closeRunId}:
     get:
@@ -364,7 +367,8 @@ paths:
       operationId: restartCloseRun
       summary: 실패한 마감 실행을 실패한 단계부터 다시 시작 (수동)
       description: |
-        상태가 FAILED인 마감 실행만 재시작한다. 같은 마감 실행 ID와 Spring Batch JobExecution 계보를 잇는다.
+        상태가 FAILED인 마감 실행만 재시작한다. 업무일의 그 기준 상태도 FAILED이고 그날 그 기준의 가장 최근 마감 실행이어야 한다.
+        롤백했거나 뒤에 새 마감 실행이 있으면 409 CLOSE_NOT_FAILED. 같은 마감 실행 ID와 Spring Batch JobExecution 계보를 잇는다.
         이미 반영된 거래(ACTIVE 반영 행 존재)는 다시 반영하지 않는다.
       parameters:
         - $ref: '#/components/parameters/CloseRunId'
@@ -379,6 +383,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CloseRun' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
           description: 'code: CLOSE_NOT_FAILED, CLOSE_ALREADY_RUNNING'
@@ -411,6 +416,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/BusinessDay' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
           description: |
@@ -423,7 +429,7 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '422':
-          description: 'code: REASON_REQUIRED'
+          description: 'code: REASON_REQUIRED(사유가 없거나 공백)'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -445,6 +451,7 @@ paths:
               schema:
                 type: array
                 items: { $ref: '#/components/schemas/Position' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
 
   /api/snapshots:
     get:
@@ -725,9 +732,9 @@ components:
     RollbackRequest:
       type: object
       additionalProperties: false
-      required: [reason]
+      description: reason은 필수다. 없거나 공백이면 400이 아니라 422 REASON_REQUIRED로 응답한다.
       properties:
-        reason: { type: string, minLength: 1, maxLength: 500 }
+        reason: { type: string, maxLength: 500 }
 
     Position:
       type: object
