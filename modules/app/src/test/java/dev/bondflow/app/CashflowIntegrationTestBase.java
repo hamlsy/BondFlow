@@ -42,7 +42,7 @@ abstract class CashflowIntegrationTestBase extends CloseIntegrationTestBase {
         insertSchedule(BOND_Z, 1, "2025-01-06", "2026-01-06", "2026-01-06", "0", "Y");
     }
 
-    private void insertBond(long id, String code, String name, String type, String issue, String maturity,
+    protected void insertBond(long id, String code, String name, String type, String issue, String maturity,
                             String rate, int frequency) {
         jdbc.update("""
                 INSERT INTO bond_instrument (bond_id, bond_code, bond_name, bond_type, issue_date, maturity_date,
@@ -52,7 +52,7 @@ abstract class CashflowIntegrationTestBase extends CloseIntegrationTestBase {
                 """, id, code, name, type, issue, maturity, rate, frequency, FACE_UNIT);
     }
 
-    private void insertSchedule(long bondId, int seq, String start, String end, String payment, String rate,
+    protected void insertSchedule(long bondId, int seq, String start, String end, String payment, String rate,
                                 String isFinal) {
         jdbc.update("""
                 INSERT INTO bond_coupon_schedule (bond_id, coupon_seq, period_start, period_end, payment_date,
