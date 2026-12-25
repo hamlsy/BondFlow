@@ -41,6 +41,15 @@ class PortfolioFailureIsolationIntegrationTest extends CloseIntegrationTestBase 
     static final class ControllableFaultInjector implements PostingFaultInjector {
         final Set<Long> failingPortfolios = ConcurrentHashMap.newKeySet();
         final Set<Long> failingTrades = ConcurrentHashMap.newKeySet();
+        /** "basis|portfolioId|bondId" 형식. 현금흐름 반영 직전에 예외(3주차). */
+        final Set<String> failingCashflows = ConcurrentHashMap.newKeySet();
+
+        @Override
+        public void beforeCashflow(String basis, long portfolioId, long bondId) {
+            if (failingPortfolios.contains(portfolioId) || failingCashflows.contains(basis + "|" + portfolioId + "|" + bondId)) {
+                throw new IllegalStateException("injected cashflow fault: " + basis + " " + portfolioId + " " + bondId);
+            }
+        }
 
         @Override
         public void beforePost(String basis, long portfolioId, long tradeId) {
@@ -52,6 +61,7 @@ class PortfolioFailureIsolationIntegrationTest extends CloseIntegrationTestBase 
         void clear() {
             failingPortfolios.clear();
             failingTrades.clear();
+            failingCashflows.clear();
         }
     }
 
