@@ -5,9 +5,12 @@
     <!-- 멱등 반영(J6): ACTIVE 반영 행이 이미 있는 거래는 읽지 않는다. 재시작·부분 재마감은 남은 거래만 반영한다. -->
     <select id="selectPostable" resultType="dev.bondflow.app.close.TradeToPost" fetchSize="1000">
         SELECT t.trade_id, t.trade_ref, t.portfolio_id, t.bond_id, t.side, t.trade_date, t.settlement_date,
-               t.quantity, t.clean_price, b.face_unit
+               t.quantity, t.clean_price, b.face_unit, b.coupon_rate, s.period_start
           FROM trade_intake t
           JOIN bond_instrument b ON b.bond_id = t.bond_id
+          LEFT JOIN bond_coupon_schedule s ON s.bond_id = t.bond_id
+                                          AND s.period_start <![CDATA[<=]]> t.settlement_date
+                                          AND s.period_end > t.settlement_date
          WHERE t.status = 'ACTIVE'
         <choose>
             <when test="basis == 'EXECUTION'">AND t.trade_date = #{bizDate}</when>

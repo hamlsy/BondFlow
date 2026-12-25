@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 
 import dev.bondflow.domain.AcquiredDate;
 import dev.bondflow.domain.Holding;
+import dev.bondflow.domain.HoldingInterest;
 import dev.bondflow.domain.MovingAverageCost;
 import dev.bondflow.domain.PriceConversion;
 import dev.bondflow.domain.SaleResult;
@@ -50,6 +51,7 @@ public class PostingService {
         long quantityDelta;
         long amountDelta;
         Long realizedPnl;
+        Long holdingInterest = null;
         if ("BUY".equals(t.side())) {
             after = MovingAverageCost.buy(before, t.quantity(), clean);
             newAcquired = AcquiredDate.afterBuy(acquired, qty, basisDate, t.quantity());
@@ -63,14 +65,18 @@ public class PostingService {
             quantityDelta = -t.quantity();
             amountDelta = -sale.bookReduction();
             realizedPnl = sale.realizedPnl();
+            if (basis == Basis.SETTLEMENT) {
+                holdingInterest = t.couponRate().signum() == 0 ? 0L
+                        : HoldingInterest.of(t.quantity(), t.couponRate(), t.periodStart(), acquired, t.settlementDate());
+            }
         }
 
         long postingId = jdbc.queryForObject("SELECT trade_posting_seq.NEXTVAL FROM dual", Long.class);
         jdbc.update("INSERT INTO trade_posting (posting_id, trade_id, basis, posting_kind, posting_status, biz_date, "
-                + "close_execution_id, quantity_delta, amount_delta, realized_pnl, created_at) "
-                + "VALUES (?, ?, ?, 'NORMAL', 'ACTIVE', ?, ?, ?, ?, ?, " + NOW + ")",
+                + "close_execution_id, quantity_delta, amount_delta, realized_pnl, holding_interest, created_at) "
+                + "VALUES (?, ?, ?, 'NORMAL', 'ACTIVE', ?, ?, ?, ?, ?, ?, " + NOW + ")",
                 postingId, t.tradeId(), basis.name(), Date.valueOf(bizDate), closeRunId, quantityDelta, amountDelta,
-                realizedPnl);
+                realizedPnl, holdingInterest);
 
         Date acquiredValue = newAcquired == null ? null : Date.valueOf(newAcquired);
         if (rows.isEmpty()) {

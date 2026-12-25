@@ -8,4 +8,8 @@ public interface PostingFaultInjector {
 
     /** 거래 한 건을 반영하기 직전에 부른다. 예외를 던지면 그 포트폴리오가 FAILED가 된다. */
     void beforePost(String basis, long portfolioId, long tradeId);
+
+    /** 현금흐름(이표, 상환) 한 건을 반영하기 직전에 부른다. */
+    default void beforeCashflow(String basis, long portfolioId, long bondId) {
+    }
 }

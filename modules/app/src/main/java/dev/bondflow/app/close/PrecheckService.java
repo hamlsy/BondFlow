@@ -9,6 +9,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -24,6 +25,9 @@ import dev.bondflow.domain.PriceConversion;
  */
 @Component
 public class PrecheckService {
+
+    /** NUMBER(18,0)에 들어가는 가장 큰 금액. */
+    private static final long MAX_AMOUNT = 999_999_999_999_999_999L;
 
     private final JdbcTemplate jdbc;
     private final CloseDao dao;
@@ -57,10 +61,13 @@ public class PrecheckService {
 
         List<Trade> trades = loadTrades(d, basis).stream().filter(t -> scopeSet.contains(t.portfolioId())).toList();
         List<Error> errors = new ArrayList<>();
+        Map<Long, String> overflowed = new TreeMap<>();
         if (basis == Basis.EXECUTION) {
             for (Trade t : trades) {
                 checkExecution(t, errors);
-                fillAmounts(t);
+                if (!fillAmounts(t)) {
+                    overflowed.putIfAbsent(t.portfolioId(), "AMOUNT_OVERFLOW: trade " + t.tradeId());
+                }
             }
             checkAvailable(d, trades, errors);
         } else {
@@ -86,6 +93,12 @@ public class PrecheckService {
             List<Error> list = byPortfolio.get(pid);
             String reason = String.join(",", new TreeSet<>(list.stream().map(Error::rule).toList()));
             dao.insertPortfolioResult(run.closeRunId(), pid, "HELD", reason, list.size(), 0, null);
+        });
+        // 금액이 컬럼 범위를 넘으면 그 포트폴리오만 실패시킨다(K6). 규칙 위반으로 이미 보류된 포트폴리오는 HELD로 둔다
+        overflowed.forEach((pid, reason) -> {
+            if (!byPortfolio.containsKey(pid)) {
+                dao.insertPortfolioResult(run.closeRunId(), pid, "FAILED", reason, 0, 0, null);
+            }
         });
         return new Result(scope, trades.size());
     }
@@ -129,15 +142,32 @@ public class PrecheckService {
         if (!t.tradeDate().isBefore(t.maturityDate())) {
             errors.add(new Error(t.portfolioId(), t.tradeId(), "BOND_MATURED",
                     "trade date " + t.tradeDate() + " on or after maturity " + t.maturityDate()));
+        } else if (!t.settlementDate().isBefore(t.maturityDate())) {
+            // K2: 결제일이 만기일 이후면 속한 이자기간이 없다
+            errors.add(new Error(t.portfolioId(), t.tradeId(), "BOND_MATURED",
+                    "settlement date " + t.settlementDate() + " on or after maturity " + t.maturityDate()));
         }
     }
 
-    /** 경과이자 = 결제일이 속한 이자기간(period_start ≤ 결제일 < period_end)의 ACT_ACT_ICMA. 할인채는 0. */
-    private void fillAmounts(Trade t) {
-        long clean = PriceConversion.cleanAmount(t.quantity(), t.cleanPrice(), t.faceUnit());
-        Long accrued = accrued(t.bondId(), t.quantity(), t.couponRate(), t.couponFrequency(), t.settlementDate());
+    /** 경과이자 = 결제일이 속한 이자기간(period_start ≤ 결제일 < period_end)의 ACT_ACT_ICMA. 할인채는 0. 금액이 NUMBER(18,0)을 넘으면 false. */
+    private boolean fillAmounts(Trade t) {
+        if (t.cleanPrice().signum() <= 0) {
+            return true; // PRICE_OUT_OF_RANGE로 보류된다
+        }
+        long clean;
+        Long accrued;
+        try {
+            clean = PriceConversion.cleanAmount(t.quantity(), t.cleanPrice(), t.faceUnit());
+            accrued = accrued(t.bondId(), t.quantity(), t.couponRate(), t.couponFrequency(), t.settlementDate());
+            if (clean > MAX_AMOUNT || (accrued != null && Math.addExact(clean, accrued) > MAX_AMOUNT)) {
+                return false;
+            }
+        } catch (ArithmeticException e) {
+            return false;
+        }
         jdbc.update("UPDATE trade_intake SET accrued_interest = ?, settlement_amount = ? WHERE trade_id = ?",
                 accrued, accrued == null ? null : clean + accrued, t.tradeId());
+        return true;
     }
 
     /** 기간을 못 찾으면 null(할인채는 0). */
@@ -174,20 +204,24 @@ public class PrecheckService {
         for (List<Trade> sells : sellsByKey.values()) {
             long portfolioId = sells.get(0).portfolioId();
             long bondId = sells.get(0).bondId();
-            Long settled = jdbc.query("SELECT quantity FROM position WHERE portfolio_id = ? AND bond_id = ? "
-                    + "AND basis = 'SETTLEMENT'", rs -> rs.next() ? rs.getLong(1) : 0L, portfolioId, bondId);
-            // 결제 미반영 ACTIVE 거래(어제 이전 T+1 포함), 결정적 정렬 순
-            record Pending(long tradeId, String side, LocalDate settle, long qty) {
+            // 결제 미반영 ACTIVE 거래(어제 이전 T+1 포함), 결정적 정렬 순. 결제 마감이 동시에 돌아도 어긋나지 않게
+            // 결제 기준 잔고를 같은 문장에서 읽는다(문장 단위 읽기 일관성, K6)
+            record Pending(long tradeId, String side, LocalDate settle, long qty, long settledQty) {
             }
             List<Pending> pending = jdbc.query("""
-                    SELECT t.trade_id, t.side, t.settlement_date, t.quantity
+                    SELECT t.trade_id, t.side, t.settlement_date, t.quantity,
+                           NVL((SELECT s.quantity FROM position s WHERE s.portfolio_id = t.portfolio_id
+                                   AND s.bond_id = t.bond_id AND s.basis = 'SETTLEMENT'), 0)
                       FROM trade_intake t
                      WHERE t.portfolio_id = ? AND t.bond_id = ? AND t.status = 'ACTIVE' AND t.trade_date <= ?
                        AND NOT EXISTS (SELECT 1 FROM trade_posting p WHERE p.trade_id = t.trade_id
                                         AND p.basis = 'SETTLEMENT' AND p.posting_status = 'ACTIVE')
                      ORDER BY t.portfolio_id, t.bond_id, t.trade_date, t.trade_ref""",
-                    (rs, i) -> new Pending(rs.getLong(1), rs.getString(2), rs.getDate(3).toLocalDate(), rs.getLong(4)),
+                    (rs, i) -> new Pending(rs.getLong(1), rs.getString(2), rs.getDate(3).toLocalDate(), rs.getLong(4),
+                            rs.getLong(5)),
                     portfolioId, bondId, Date.valueOf(d));
+            // 그날 매도는 아직 결제 반영 전이므로 pending은 비지 않는다
+            long settled = pending.isEmpty() ? 0 : pending.get(0).settledQty();
             TreeSet<LocalDate> dates = new TreeSet<>();
             pending.forEach(p -> dates.add(p.settle()));
             Set<Long> flagged = new LinkedHashSet<>();
@@ -207,7 +241,7 @@ public class PrecheckService {
                             "execution quantity would be " + running + " in posting order"));
                 }
             }
-            long settledRunning = settled == null ? 0 : settled;
+            long settledRunning = settled;
             for (LocalDate t : dates) {
                 for (Pending p : pending) {
                     if (!p.settle().equals(t)) {
@@ -233,7 +267,7 @@ public class PrecheckService {
                     }
                 }
                 for (LocalDate t : dates.tailSet(sell.settlementDate(), true)) {
-                    long projected = settled == null ? 0 : settled;
+                    long projected = settled;
                     for (int i = 0; i < pending.size(); i++) {
                         Pending p = pending.get(i);
                         if (p.settle().isAfter(t)) {

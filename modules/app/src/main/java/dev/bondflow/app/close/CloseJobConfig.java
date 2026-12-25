@@ -25,6 +25,7 @@ import org.springframework.batch.infrastructure.item.Chunk;
 import org.springframework.batch.core.step.Step;
 import org.springframework.batch.core.step.StepExecution;
 import org.springframework.batch.core.step.builder.StepBuilder;
+import org.springframework.batch.core.step.tasklet.Tasklet;
 import org.springframework.batch.core.configuration.annotation.StepScope;
 import org.springframework.batch.infrastructure.item.ItemWriter;
 import org.springframework.batch.infrastructure.repeat.RepeatStatus;
@@ -43,7 +44,7 @@ import dev.bondflow.app.config.CloseProperties.PostingMode;
 
 /**
  * 기준별 마감 Job(H1, A4). 단계: PRECHECK → POST_TRADES → POST_REDEMPTION → POST_CASHFLOWS → SNAPSHOT.
- * POST_REDEMPTION은 체결 기준, POST_CASHFLOWS는 결제 기준에서만 의미가 있고 2주차에는 반영할 것이 없다(J6).
+ * POST_REDEMPTION은 체결 기준의 만기 상환, POST_CASHFLOWS는 결제 기준의 이표와 만기 상환이다. 다른 기준에서는 아무것도 하지 않는다.
  * Job 파라미터: closeRunId(식별), portfolioIds(부분 재마감 대상, 쉼표 구분, 비식별).
  */
 @Configuration(proxyBeanMethods = false)
@@ -117,7 +118,7 @@ public class CloseJobConfig {
                     CloseRun run = run(step, dao);
                     // 재시작으로 다시 돌 때 이전 시도의 기록을 지운다
                     dao.jdbc().update("DELETE FROM precheck_error WHERE close_execution_id = ?", run.closeRunId());
-                    dao.jdbc().update("DELETE FROM close_portfolio_result WHERE close_execution_id = ? AND status = 'HELD'",
+                    dao.jdbc().update("DELETE FROM close_portfolio_result WHERE close_execution_id = ?",
                             run.closeRunId());
                     PrecheckService.Result result = precheck.run(run, partialPortfolios(step.getJobExecution()));
                     step.getJobExecution().getExecutionContext().putString(SCOPE_KEY,
@@ -188,22 +189,35 @@ public class CloseJobConfig {
         return chunk -> poster.postAll(chunk.getItems(), run.basis(), run.closeRunId(), run.bizDate(), failed);
     }
 
-    // ---- 2주차 빈 단계 ----
+    // ---- 만기 상환과 이표 ----
 
     @Bean
-    Step postRedemptionStep(JobRepository repository, PlatformTransactionManager tx, CloseStepRecorder recorder) {
+    Step postRedemptionStep(JobRepository repository, PlatformTransactionManager tx, CloseDao dao,
+                            CashflowService cashflows, CloseStepRecorder recorder) {
         return new StepBuilder("POST_REDEMPTION", repository)
-                .tasklet((contribution, chunkContext) -> RepeatStatus.FINISHED, tx)
+                .tasklet(cashflowTasklet(Basis.EXECUTION, dao, cashflows), tx)
                 .listener((StepExecutionListener) recorder.forStep("POST_REDEMPTION", Basis.EXECUTION))
                 .build();
     }
 
     @Bean
-    Step postCashflowsStep(JobRepository repository, PlatformTransactionManager tx, CloseStepRecorder recorder) {
+    Step postCashflowsStep(JobRepository repository, PlatformTransactionManager tx, CloseDao dao,
+                           CashflowService cashflows, CloseStepRecorder recorder) {
         return new StepBuilder("POST_CASHFLOWS", repository)
-                .tasklet((contribution, chunkContext) -> RepeatStatus.FINISHED, tx)
+                .tasklet(cashflowTasklet(Basis.SETTLEMENT, dao, cashflows), tx)
                 .listener((StepExecutionListener) recorder.forStep("POST_CASHFLOWS", Basis.SETTLEMENT))
                 .build();
+    }
+
+    private static Tasklet cashflowTasklet(Basis onlyFor, CloseDao dao, CashflowService cashflows) {
+        return (contribution, chunkContext) -> {
+            StepExecution step = contribution.getStepExecution();
+            CloseRun run = run(step, dao);
+            if (run.basis() == onlyFor) {
+                contribution.incrementWriteCount(cashflows.post(run, scope(step.getJobExecution())));
+            }
+            return RepeatStatus.FINISHED;
+        };
     }
 
     // ---- SNAPSHOT ----

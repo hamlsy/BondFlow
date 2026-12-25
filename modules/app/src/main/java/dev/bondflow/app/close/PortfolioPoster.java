@@ -59,23 +59,37 @@ public class PortfolioPoster {
             if (failed.contains(portfolioId)) {
                 continue;
             }
-            try {
-                nested.executeWithoutResult(status -> {
-                    for (TradeToPost t : group) {
-                        faults.beforePost(basis.name(), t.portfolioId(), t.tradeId());
-                        posting.post(t, basis, closeRunId, bizDate);
-                    }
-                });
+            boolean ok = isolated(portfolioId, basis, closeRunId, failed, () -> {
+                for (TradeToPost t : group) {
+                    faults.beforePost(basis.name(), t.portfolioId(), t.tradeId());
+                    posting.post(t, basis, closeRunId, bizDate);
+                }
+            });
+            if (ok) {
                 posted += group.size();
-            } catch (RuntimeException e) {
-                log.warn("close {} {}: portfolio {} failed: {}", closeRunId, basis, portfolioId, e.toString());
-                failed.add(portfolioId);
-                String reason = "POSTING_FAILED: " + e.getClass().getSimpleName()
-                        + (e.getMessage() == null ? "" : " " + e.getMessage());
-                requiresNew.executeWithoutResult(status ->
-                        dao.insertPortfolioResult(closeRunId, portfolioId, "FAILED", reason, 0, 0, null));
             }
         }
         return posted;
+    }
+
+    /**
+     * 포트폴리오 하나의 반영을 세이브포인트 안에서 실행한다. 예외가 나면 그 포트폴리오만 되돌려 FAILED로 기록하고
+     * failed에 더한다.
+     *
+     * @return 반영에 성공했는지
+     */
+    boolean isolated(long portfolioId, Basis basis, long closeRunId, Set<Long> failed, Runnable work) {
+        try {
+            nested.executeWithoutResult(status -> work.run());
+            return true;
+        } catch (RuntimeException e) {
+            log.warn("close {} {}: portfolio {} failed: {}", closeRunId, basis, portfolioId, e.toString());
+            failed.add(portfolioId);
+            String reason = "POSTING_FAILED: " + e.getClass().getSimpleName()
+                    + (e.getMessage() == null ? "" : " " + e.getMessage());
+            requiresNew.executeWithoutResult(status ->
+                    dao.insertPortfolioResult(closeRunId, portfolioId, "FAILED", reason, 0, 0, null));
+            return false;
+        }
     }
 }

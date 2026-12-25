@@ -194,7 +194,7 @@ public class CloseRunService {
     // ---- 롤백 ----
 
     /**
-     * (업무일, 기준) 롤백(A2, H3). 직접 작성: 한 트랜잭션에서 반영 행 ROLLED_BACK → POSITION을 직전 영업일 스냅샷으로 복원 →
+     * (업무일, 기준) 롤백(A2, H3). 직접 작성: 한 트랜잭션에서 반영 행(거래, 현금흐름) ROLLED_BACK → POSITION을 직전 영업일 스냅샷으로 복원 →
      * BOND_HOLDING_SUMMARY 재계산 → 그날 스냅샷 삭제 → 업무일 상태 NOT_STARTED → 감사.
      */
     public BusinessDay rollback(long closeRunId, String reason) {
@@ -234,6 +234,9 @@ public class CloseRunService {
             int postings = jdbc.update("UPDATE trade_posting SET posting_status = 'ROLLED_BACK', rolled_back_by = ? "
                     + "WHERE biz_date = ? AND basis = ? AND posting_status = 'ACTIVE'",
                     closeRunId, Date.valueOf(d), basis.name());
+            int cashflows = jdbc.update("UPDATE cashflow_posting SET posting_status = 'ROLLED_BACK', rolled_back_by = ? "
+                    + "WHERE payment_date = ? AND basis = ? AND posting_status = 'ACTIVE'",
+                    closeRunId, Date.valueOf(d), basis.name());
             jdbc.update("DELETE FROM position WHERE basis = ?", basis.name());
             LocalDate previous = dao.previousBusinessDay(d);
             if (previous != null) {
@@ -254,6 +257,7 @@ public class CloseRunService {
             after.put("basis", basis.name());
             after.put("status", "NOT_STARTED");
             after.put("rolledBackPostings", postings);
+            after.put("rolledBackCashflows", cashflows);
             after.put("deletedSnapshots", snapshots);
             audit.write("CLOSE_EXECUTION", Long.toString(closeRunId), "ROLLBACK", Map.of("status", status), after,
                     reason);
@@ -291,7 +295,7 @@ public class CloseRunService {
     }
 
     private String logicVersion() {
-        return "close-w2/" + properties.postingMode().name();
+        return "close-w3/" + properties.postingMode().name();
     }
 
 }
