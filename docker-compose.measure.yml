@@ -1,0 +1,31 @@
+# 측정용 앱 컨테이너(I3, L8): 2 CPU, -Xmx1g -Xms1g, GC 로그. DB는 docker-compose.yml의 oracle을 함께 쓴다.
+# 사용: ./gradlew :modules:app:bootJar
+#       docker compose -f docker-compose.yml -f docker-compose.measure.yml up -d
+# 반영 모드는 POSTING_MODE로 바꾼다. 기본값은 baseline인 NAIVE.
+services:
+  app:
+    image: eclipse-temurin:21-jre
+    container_name: bondflow-app-measure
+    depends_on:
+      oracle:
+        condition: service_healthy
+    environment:
+      BONDFLOW_DB_URL: jdbc:oracle:thin:@//oracle:1521/FREEPDB1
+      BONDFLOW_DB_USER: ${BONDFLOW_DB_USER:-bondflow}
+      BONDFLOW_DB_PASSWORD: ${BONDFLOW_DB_PASSWORD:?set BONDFLOW_DB_PASSWORD in .env}
+    command:
+      - java
+      - -Xms1g
+      - -Xmx1g
+      - -Xlog:gc*:file=/measure/gc.log:time,uptime:filecount=0
+      - -jar
+      - /app/app-0.0.1-SNAPSHOT.jar
+      - --bondflow.close.posting-mode=${POSTING_MODE:-NAIVE}
+    ports:
+      - "127.0.0.1:8080:8080"
+    cpus: 2
+    # 힙 1g + 메타스페이스·스레드 스택 몫
+    mem_limit: 1536m
+    volumes:
+      - ./modules/app/build/libs:/app:ro
+      - ./build/measure:/measure
